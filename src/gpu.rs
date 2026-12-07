@@ -35,6 +35,8 @@ struct Adapter {
     luid: LUID,
     vendor: u32,
     nodes: u32,
+    /// Движки карты: (тип DXGK_ENGINE_TYPE, имя от драйвера).
+    engines: Vec<(i32, String)>,
     prev_running: Vec<i64>,
     prev_time: Option<Instant>,
     sample: GpuSample,
@@ -93,11 +95,13 @@ impl Gpus {
                             continue;
                         }
                         let nodes = node_count(info.AdapterLuid);
+                        let engines = (0..nodes).map(|n| node_meta(info.hAdapter, n)).collect();
                         adapters.push(Adapter {
                             handle: info.hAdapter,
                             luid: info.AdapterLuid,
                             vendor,
                             nodes,
+                            engines,
                             prev_running: vec![0; nodes as usize],
                             prev_time: None,
                             sample: GpuSample { present: true, ..Default::default() },
@@ -122,8 +126,11 @@ impl Adapter {
     fn refresh(&mut self, devs: HDEVINFO) {
         let a = self;
         let now = Instant::now();
+        let mut lap = crate::stats::Lap::new();
+        let tag = format!("g{:04X}", a.vendor);
         {
             a.sample.asleep = a.dev.and_then(|d| power_state(devs, &d)).is_some_and(|d| d != 1);
+            lap.mark(&format!("{tag}.power"));
             if a.sample.asleep {
                 // Спящая карта ничего не делает: движки не опрашиваем, температуру не спрашиваем (разбудим).
                 a.prev_time = None;
@@ -134,7 +141,16 @@ impl Adapter {
             // Загрузка: максимум по движкам за время с прошлого опроса.
             let mut max_pct = 0f64;
             for n in 0..a.nodes {
+                // Служебные движки драйвера (таймер, защита контента) пользовательскую нагрузку не показывают,
+                // а каждый запрос стоит 0,2–0,6 мс (замер 07.12.2026 на AMD с 10 движками).
+                if service_engine(&a.engines[n as usize]) {
+                    continue;
+                }
                 let running = node_running_time(a.luid, n);
+                if crate::stats::on() {
+                    let (t, name) = &a.engines[n as usize];
+                    lap.mark(&format!("{tag}.n{n:02} t{t} {name}"));
+                }
                 if let (Some(t0), Some(r)) = (a.prev_time, running) {
                     let dt = now.duration_since(t0).as_nanos() as f64 / 100.0; // единицы по 100 нс
                     let dr = (r - a.prev_running[n as usize]).max(0) as f64;
@@ -146,11 +162,13 @@ impl Adapter {
                     a.prev_running[n as usize] = r;
                 }
             }
+            lap.mark(&format!("{tag}.nodes{}", a.nodes));
             let first = a.prev_time.is_none();
             a.prev_time = Some(now);
             a.sample.load = if first { None } else { Some(max_pct.round().min(100.0) as u32) };
 
             a.sample.temp = if a.want_temp { temperature(a.handle) } else { None };
+            lap.mark(&format!("{tag}.temp"));
         }
     }
 }
@@ -179,6 +197,32 @@ fn node_count(luid: LUID) -> u32 {
         q.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
         q.AdapterLuid = luid;
         if D3DKMTQueryStatistics(&q) >= 0 { q.QueryResult.AdapterInformation.NodeCount } else { 0 }
+    }
+}
+
+/// Служебный движок: тип «Other» и имя драйвера «Timer …» или «Security …».
+fn service_engine((kind, name): &(i32, String)) -> bool {
+    *kind == DXGK_ENGINE_TYPE_OTHER && (name.starts_with("Timer") || name.starts_with("Security"))
+}
+
+/// Тип и имя движка карты (Диспетчер задач показывает эти имена: 3D, Copy, Video Decode...).
+fn node_meta(handle: u32, node: u32) -> (i32, String) {
+    unsafe {
+        let mut m: D3DKMT_NODEMETADATA = zeroed();
+        m.NodeOrdinalAndAdapterIndex = node;
+        let mut q = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: handle,
+            Type: KMTQAITYPE_NODEMETADATA,
+            pPrivateDriverData: &mut m as *mut _ as _,
+            PrivateDriverDataSize: size_of::<D3DKMT_NODEMETADATA>() as u32,
+        };
+        if D3DKMTQueryAdapterInfo(&mut q) < 0 {
+            return (-1, String::new());
+        }
+        let name = m.NodeData.FriendlyName; // копия: структура упакована, ссылка на поле нельзя
+        let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        let kind = m.NodeData.EngineType;
+        (kind, String::from_utf16_lossy(&name[..len]))
     }
 }
 
@@ -241,4 +285,18 @@ fn power_state(devs: HDEVINFO, d: &SP_DEVINFO_DATA) -> Option<i32> {
     };
     // CM_POWER_DATA: PD_Size (u32), PD_MostRecentPowerState (i32), ...
     (ok != 0).then(|| i32::from_le_bytes([pd[4], pd[5], pd[6], pd[7]]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_engines_are_timer_and_security_only() {
+        assert!(service_engine(&(DXGK_ENGINE_TYPE_OTHER, "Timer 0".into())));
+        assert!(service_engine(&(DXGK_ENGINE_TYPE_OTHER, "Security 1".into())));
+        assert!(!service_engine(&(DXGK_ENGINE_TYPE_OTHER, "Video Decode 1".into())));
+        assert!(!service_engine(&(DXGK_ENGINE_TYPE_OTHER, "Compute 0".into())));
+        assert!(!service_engine(&(DXGK_ENGINE_TYPE_3D, "Timer".into())));
+    }
 }
