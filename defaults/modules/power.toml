@@ -1,0 +1,8 @@
+type = "power"
+# {watts} — мощность в ваттах
+format_discharging = "{watts}\u202FВт"  # от батареи: расход всего ноутбука
+format_charging = "+{watts}\u202FВт" # идёт зарядка: мощность заряда
+format_ac = ""                       # от сети, батарея полная; пусто — модуль скрыт (молния у батареи)
+interval = 2000 # мс
+on_click = "ms-settings:batterysaver"
+# icon = "zap"  # значок слева — имя из lucide.dev/icons; "" — без значка

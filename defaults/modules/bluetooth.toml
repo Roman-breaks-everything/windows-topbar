@@ -1,0 +1,6 @@
+type = "bluetooth"
+# Значок, пока по Bluetooth подключено хоть одно устройство: наушники, мышь, клавиатура (в том числе Bluetooth LE).
+# Ничего не подключено — модуль пустой.
+interval = 5000   # мс; как часто проверять подключения
+# icon = "bluetooth"                     # значок (имя из lucide.dev/icons)
+# on_click = "ms-settings:bluetooth"     # по умолчанию — параметры Bluetooth; "" — без клика

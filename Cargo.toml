@@ -1,0 +1,17 @@
+﻿[package]
+name = "topbar"
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security", "Win32_Globalization", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_Graphics_GdiPlus", "Win32_Graphics_Dwm",
+    "Win32_Networking_WinHttp", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_System_Power", "Win32_UI_Accessibility", "Wdk_Graphics_Direct3D", "Win32_System_Time", "Win32_System_Diagnostics_ToolHelp", "Win32_Devices_Properties"] }

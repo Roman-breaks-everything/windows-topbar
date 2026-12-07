@@ -1,0 +1,6 @@
+type = "temp"
+# {temp} — температура ACPI-зоны ноутбука, °C (не датчик внутри ядра)
+format = "{temp}\u202F°C"          # \u202F — узкий неразрывный пробел перед единицей
+interval = 2000 # мс
+on_click = "taskmgr"
+# icon = "thermometer"  # значок слева — имя из lucide.dev/icons; "" — без значка

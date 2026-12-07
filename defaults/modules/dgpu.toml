@@ -1,0 +1,9 @@
+type = "gpu"
+adapter = "nvidia"         # nvidia, amd или intel
+# {load} — загрузка, %; {temp} — температура, °C (от драйвера, только пока карта не спит).
+format = "{load}\u202F%  {temp}\u202F°C"
+# Пока дискретка спит, панель её не трогает и показывает этот текст. Пусто — модуль скрыт.
+format_sleep = ""
+interval = 2000 # мс
+on_click = "taskmgr"
+icon = "gpu"  # дискретная видеокарта; имена — lucide.dev/icons, "" — без значка

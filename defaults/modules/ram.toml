@@ -1,0 +1,6 @@
+type = "ram"
+# {percent} — занятая оперативная память, %
+format = "{percent}\u202F%"        # \u202F — узкий неразрывный пробел перед единицей
+interval = 2000 # мс
+on_click = "taskmgr"
+# icon = "memory-stick"  # значок слева — имя из lucide.dev/icons; "" — без значка
