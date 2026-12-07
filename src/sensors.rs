@@ -3,11 +3,7 @@
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
-use windows_sys::core::GUID;
-use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Performance::*;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetSystemTimes;
@@ -191,37 +187,13 @@ pub fn battery_info() -> BatteryInfo {
     }
 }
 
-// ---------- Батарея: IOCTL_BATTERY_QUERY_STATUS ----------
-
-const GUID_DEVICE_BATTERY: GUID = GUID {
-    data1: 0x72631e54, data2: 0x78a4, data3: 0x11d0,
-    data4: [0xbc, 0xf7, 0x00, 0xaa, 0x00, 0xb7, 0xb3, 0x2a],
-};
-const IOCTL_BATTERY_QUERY_TAG: u32 = 0x0029_4040;
-const IOCTL_BATTERY_QUERY_STATUS: u32 = 0x0029_404C;
-const BATTERY_POWER_ON_LINE: u32 = 0x1;
-const BATTERY_DISCHARGING: u32 = 0x2;
-const BATTERY_CHARGING: u32 = 0x4;
-const BATTERY_UNKNOWN_RATE: i32 = i32::MIN;
-
-#[repr(C)]
-#[derive(Default)]
-struct BatteryWaitStatus {
-    battery_tag: u32,
-    timeout: u32,
-    power_state: u32,
-    low_capacity: u32,
-    high_capacity: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct BatteryStatus {
-    power_state: u32,
-    capacity: u32,
-    voltage: u32,
-    rate: i32, // мВт: минус — разряд, плюс — заряд
-}
+// ---------- Батарея: расход из кэша Windows ----------
+//
+// Раньше расход брался запросом к драйверу батареи (IOCTL_BATTERY_QUERY_STATUS). Драйвер спрашивает
+// прошивку, если его данные старше ~1 с, и на этом ноутбуке запрос ждал её 84 мс — панель всё это время
+// стояла. CallNtPowerInformation(SystemBatteryState) отдаёт то, что Windows уже сама прочитала
+// (так же показывает батарея в трее): ответ за ~0,1 мс, к прошивке не ходит. Минус — на батарее
+// значение обновляется раз в 8–25 с (замер 07.12.2026).
 
 pub enum Power {
     /// От батареи, расход системы в ваттах.
@@ -234,76 +206,21 @@ pub enum Power {
 }
 
 pub fn power() -> Power {
-    unsafe {
-        let devs = SetupDiGetClassDevsW(&GUID_DEVICE_BATTERY, null(), null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-        if devs as isize == INVALID_HANDLE_VALUE as isize {
-            return Power::Unknown;
-        }
-        let result = first_battery(devs).unwrap_or(Power::Unknown);
-        SetupDiDestroyDeviceInfoList(devs);
-        result
+    use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemBatteryState, SYSTEM_BATTERY_STATE};
+    let mut s: SYSTEM_BATTERY_STATE = unsafe { zeroed() };
+    let rc = unsafe {
+        CallNtPowerInformation(SystemBatteryState, null(), 0, &mut s as *mut _ as _, size_of::<SYSTEM_BATTERY_STATE>() as u32)
+    };
+    if rc != 0 || s.BatteryPresent == 0 {
+        return Power::Unknown;
     }
-}
-
-unsafe fn first_battery(devs: HDEVINFO) -> Option<Power> {
-    unsafe {
-        let mut ifd: SP_DEVICE_INTERFACE_DATA = zeroed();
-        ifd.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-        if SetupDiEnumDeviceInterfaces(devs, null(), &GUID_DEVICE_BATTERY, 0, &mut ifd) == 0 {
-            return None;
-        }
-        let mut need = 0u32;
-        SetupDiGetDeviceInterfaceDetailW(devs, &ifd, null_mut(), 0, &mut need, null_mut());
-        if need == 0 {
-            return None;
-        }
-        let mut buf = vec![0u64; need as usize / 8 + 1];
-        let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-        (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-        if SetupDiGetDeviceInterfaceDetailW(devs, &ifd, detail, need, null_mut(), null_mut()) == 0 {
-            return None;
-        }
-        let path = (*detail).DevicePath.as_ptr();
-        let h = CreateFileW(
-            path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-            null(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null_mut(),
-        );
-        if h == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let res = query_status(h);
-        CloseHandle(h);
-        res
-    }
-}
-
-unsafe fn query_status(h: HANDLE) -> Option<Power> {
-    unsafe {
-        let mut ret = 0u32;
-        let wait = 0u32;
-        let mut tag = 0u32;
-        if DeviceIoControl(h, IOCTL_BATTERY_QUERY_TAG, &wait as *const _ as _, 4, &mut tag as *mut _ as _, 4, &mut ret, null_mut()) == 0
-            || tag == 0
-        {
-            return None;
-        }
-        let bws = BatteryWaitStatus { battery_tag: tag, ..Default::default() };
-        let mut bs = BatteryStatus::default();
-        if DeviceIoControl(
-            h, IOCTL_BATTERY_QUERY_STATUS,
-            &bws as *const _ as _, size_of::<BatteryWaitStatus>() as u32,
-            &mut bs as *mut _ as _, size_of::<BatteryStatus>() as u32,
-            &mut ret, null_mut(),
-        ) == 0
-        {
-            return None;
-        }
-        let watts = if bs.rate == BATTERY_UNKNOWN_RATE { None } else { Some(bs.rate.unsigned_abs() as f64 / 1000.0) };
-        Some(match (bs.power_state, watts) {
-            (s, Some(w)) if s & BATTERY_CHARGING != 0 && w > 0.0 => Power::Charging(w),
-            (s, Some(w)) if s & BATTERY_DISCHARGING != 0 && w > 0.0 => Power::Discharging(w),
-            (s, _) if s & BATTERY_POWER_ON_LINE != 0 => Power::Ac,
-            _ => Power::Unknown,
-        })
+    // Rate — мВт со знаком (минус — разряд); 0x80000000 — неизвестно.
+    let rate = s.Rate as i32;
+    let watts = (rate != i32::MIN && rate != 0).then(|| rate.unsigned_abs() as f64 / 1000.0);
+    match watts {
+        Some(w) if s.Charging != 0 => Power::Charging(w),
+        Some(w) if s.Discharging != 0 => Power::Discharging(w),
+        _ if s.AcOnLine != 0 => Power::Ac,
+        _ => Power::Unknown,
     }
 }

@@ -26,6 +26,8 @@ struct Stats {
     posted: BTreeMap<u32, u64>,
     /// Все вызовы оконной процедуры: код -> сколько.
     wndproc: BTreeMap<u32, u64>,
+    /// Время работы: имя -> (сколько раз, сумма мкс, максимум мкс).
+    timed: BTreeMap<String, (u64, u64, u64)>,
 }
 
 pub fn on() -> bool {
@@ -57,6 +59,44 @@ pub fn posted(msg: u32) {
     }
 }
 
+/// Выполнить f и, если счётчик включён, записать, сколько это заняло.
+pub fn time<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    if !on() {
+        return f();
+    }
+    let t = Instant::now();
+    let r = f();
+    let us = t.elapsed().as_micros() as u64;
+    S.with_borrow_mut(|s| {
+        let e = s.timed.entry(name.to_string()).or_default();
+        e.0 += 1;
+        e.1 += us;
+        e.2 = e.2.max(us);
+    });
+    r
+}
+
+/// Замер этапов подряд: mark(имя) записывает время с прошлой отметки (или с создания).
+pub struct Lap(Option<Instant>);
+
+impl Lap {
+    pub fn new() -> Self {
+        Lap(on().then(Instant::now))
+    }
+
+    pub fn mark(&mut self, name: &str) {
+        let Some(t) = self.0 else { return };
+        let us = t.elapsed().as_micros() as u64;
+        S.with_borrow_mut(|s| {
+            let e = s.timed.entry(name.to_string()).or_default();
+            e.0 += 1;
+            e.1 += us;
+            e.2 = e.2.max(us);
+        });
+        self.0 = Some(Instant::now());
+    }
+}
+
 pub fn wndproc(msg: u32) {
     if on() {
         S.with_borrow_mut(|s| *s.wndproc.entry(msg).or_default() += 1);
@@ -76,8 +116,14 @@ fn flush_if_due() {
             v.iter().map(|(k, n)| format!("0x{k:04X}={n}")).collect::<Vec<_>>().join(" ")
         };
         let fired = s.fired.iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join(" ");
+        let timed = s
+            .timed
+            .iter()
+            .map(|(k, (n, sum, max))| format!("{k} {n}x avg {}us max {max}us total {:.1}ms", sum / (*n).max(1), *sum as f64 / 1000.0))
+            .collect::<Vec<_>>()
+            .join(", ");
         let line = format!(
-            "{} secs={secs:.0} wakes={} ({:.1}/s) empty={} | fired: {fired} | posted: {} | wndproc: {}\n",
+            "{} secs={secs:.0} wakes={} ({:.1}/s) empty={} | time: {timed} | fired: {fired} | posted: {} | wndproc: {}\n",
             stamp(),
             s.wakes,
             s.wakes as f64 / secs,

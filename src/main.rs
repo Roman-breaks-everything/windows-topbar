@@ -722,7 +722,7 @@ unsafe fn on_tick() {
     if due.is_empty() {
         return;
     }
-    let changed = with_app(|a| due.iter().fold(false, |c, &i| a.modules.get_mut(i).is_some_and(|m| m.update()) | c));
+    let changed = with_app(|a| due.iter().fold(false, |c, &i| a.modules.get_mut(i).is_some_and(|m| if stats::on() { let n = format!("m.{}", m.name); stats::time(&n, || m.update()) } else { m.update() }) | c));
     if changed == Some(true) {
         unsafe { invalidate_all() };
     }
@@ -768,6 +768,14 @@ struct Painter {
     texts: RefCell<Vec<(i32, i32, Vec<u16>, u32, usize)>>,
 }
 
+thread_local! {
+    /// Размеры значков (рисунок символа по GetGlyphOutlineW) между кадрами: значки почти не меняются,
+    /// а спрашивать растеризатор шрифта на каждый кадр дорого. Ключ: (шрифт, символ, высота панели;
+    /// -1 — горизонталь). Сбрасывается, когда меняются шрифты или их размер (подпись не совпала).
+    static GLYPHS: RefCell<(String, std::collections::HashMap<(usize, u16, i32), (i32, i32, f32)>)> =
+        RefCell::new((String::new(), std::collections::HashMap::new()));
+}
+
 const FONT_TEXT: usize = 0;
 
 fn icon_font(icon: &modules::Icon) -> usize {
@@ -802,6 +810,12 @@ impl Painter {
                 make_font("Segoe UI Symbol", icon_px), // погода: дождь, снег, гроза, туман
             ];
             let old_font = SelectObject(hdc, fonts[FONT_TEXT]);
+            let sig = format!("{face}|{em_px}|{icon_face}|{icon_px}");
+            GLYPHS.with_borrow_mut(|c| {
+                if c.0 != sig {
+                    *c = (sig, Default::default());
+                }
+            });
             Painter { g, hdc, fonts, old_font, texts: RefCell::new(Vec::new()) }
         }
     }
@@ -821,6 +835,18 @@ impl Painter {
     /// У значков Lucide поля по бокам разные (Bluetooth узкий, процессор широкий), поэтому промежутки
     /// между модулями считаются от рисунка, а не от ширины символа. Не значок одним символом — по ширине.
     unsafe fn ink(&self, font: usize, t: &[u16]) -> (i32, i32) {
+        if t.len() == 1 {
+            if let Some(v) = GLYPHS.with_borrow(|c| c.1.get(&(font, t[0], -1)).copied()) {
+                return (v.0, v.1);
+            }
+            let r = unsafe { self.ink_raw(font, t) };
+            GLYPHS.with_borrow_mut(|c| c.1.insert((font, t[0], -1), (r.0, r.1, 0.0)));
+            return r;
+        }
+        unsafe { self.ink_raw(font, t) }
+    }
+
+    unsafe fn ink_raw(&self, font: usize, t: &[u16]) -> (i32, i32) {
         unsafe {
             let fallback = (0, self.measure_in(font, t).0.ceil() as i32);
             if t.len() != 1 {
@@ -843,6 +869,18 @@ impl Painter {
     /// Строка шрифта (как раньше) ставит рисунок Lucide на 1,5 px ниже центра: у него разные поля сверху и снизу.
     /// Для текста передавать «0»: тогда по центру встают цифры. Не один символ — по высоте строки.
     unsafe fn ink_y(&self, font: usize, t: &[u16], h: i32) -> f32 {
+        if t.len() == 1 {
+            if let Some(v) = GLYPHS.with_borrow(|c| c.1.get(&(font, t[0], h)).copied()) {
+                return v.2;
+            }
+            let y = unsafe { self.ink_y_raw(font, t, h) };
+            GLYPHS.with_borrow_mut(|c| c.1.insert((font, t[0], h), (0, 0, y)));
+            return y;
+        }
+        unsafe { self.ink_y_raw(font, t, h) }
+    }
+
+    unsafe fn ink_y_raw(&self, font: usize, t: &[u16], h: i32) -> f32 {
         unsafe {
             let cell = ((h as f32 - self.measure_in(font, t).1) / 2.0).round();
             if t.len() != 1 {
@@ -1037,6 +1075,7 @@ impl Item {
 
 unsafe fn paint(hwnd: HWND) {
     unsafe {
+        let mut lap = stats::Lap::new();
         let mut ps: PAINTSTRUCT = zeroed();
         let wdc = BeginPaint(hwnd, &mut ps);
         let mut rc: RECT = zeroed();
@@ -1061,6 +1100,7 @@ unsafe fn paint(hwnd: HWND) {
         let mut g = null_mut();
         gp::GdipGetImageGraphicsContext(bitmap as *mut gp::GpImage, &mut g);
         gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
+        lap.mark("p1.setup");
 
         // Опорные точки зон в координатах окна: левый край, центр, правый край.
         let win = bar_of(hwnd);
@@ -1089,6 +1129,7 @@ unsafe fn paint(hwnd: HWND) {
             let gap = scale(app.bar.spacing, d);
             // Текст — по центру цифр (чисел на панели больше всего), значки — по центру их рисунка.
             let y = p.ink_y(FONT_TEXT, &['0' as u16], h);
+            lap.mark("p2.fonts");
 
             let item = |i: &usize| {
                 let m = &app.modules[*i];
@@ -1248,7 +1289,9 @@ unsafe fn paint(hwnd: HWND) {
                     x += iw + gap;
                 }
             }
+            lap.mark("p3.layout");
             p.flush_text();
+            lap.mark("p4.text");
             drop(p);
             app.hits.retain(|(hw, _)| *hw != hwnd);
             app.hits.push((hwnd, hits));
@@ -1261,6 +1304,7 @@ unsafe fn paint(hwnd: HWND) {
                 *v |= 0xFF00_0000;
             }
         }
+        lap.mark("p5.alpha");
 
         gp::GdipDeleteGraphics(g);
         gp::GdipDisposeImage(bitmap as *mut gp::GpImage);
@@ -1269,6 +1313,7 @@ unsafe fn paint(hwnd: HWND) {
         DeleteObject(dib);
         DeleteDC(mdc);
         EndPaint(hwnd, &ps);
+        lap.mark("p6.blit");
     }
 }
 
@@ -1707,11 +1752,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             WM_TIMER if wp == TICK_TIMER => {
-                on_tick();
+                stats::time("tick", || on_tick());
                 0
             }
             WM_PAINT => {
-                paint(hwnd);
+                stats::time("paint", || paint(hwnd));
                 0
             }
             WM_ERASEBKGND => 1,
