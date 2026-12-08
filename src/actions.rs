@@ -226,19 +226,112 @@ pub fn set_mode(mode: u128) -> Result<(), String> {
     }
 }
 
-/// Переключиться на стол со сдвигом delta (минус — влево) через Ctrl+Win+стрелки,
-/// как это делает пользователь с клавиатуры.
+/// Переключиться прямо на стол id (сырые 16 байт GUID из реестра) через внутренний интерфейс Проводника
+/// IVirtualDesktopManagerInternal — так переключают VirtualDesktopAccessor и подобные программы.
+/// Интерфейс не документирован, его GUID и порядок методов — для Windows 10 сборок 19041–19045
+/// (проверено 08.12.2026 на 19045: переход 6–9 мс, без промежуточных столов). На другой сборке
+/// QueryService не найдёт такой интерфейс и вернёт ошибку — тогда false, и переход идёт по шагам.
+unsafe fn switch_direct(id: &[u8; 16]) -> bool {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    const CLSID_IMMERSIVE_SHELL: GUID = GUID::from_u128(0xC2F03A33_21F5_47FA_B4BB_156362A2F239);
+    const IID_SERVICE_PROVIDER: GUID = GUID::from_u128(0x6D5140C1_7436_11CE_8034_00AA006009FA);
+    const SID_VDM_INTERNAL: GUID = GUID::from_u128(0xC5E0CDCA_7B6E_41B2_9FC4_D93975CC467B);
+    const IID_VDM_INTERNAL_19041: GUID = GUID::from_u128(0xF31574D6_B682_4CDC_BD56_1827860ABEC6);
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+    type QueryService = unsafe extern "system" fn(*mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> i32;
+    type SwitchDesktop = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
+    type FindDesktop = unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32;
+    // Метод номер i в таблице методов COM-объекта.
+    unsafe fn method(obj: *mut c_void, i: usize) -> usize {
+        unsafe { *(*(obj as *const *const usize)).add(i) }
+    }
+    unsafe {
+        let release = |obj: *mut c_void| {
+            let f: Release = std::mem::transmute(method(obj, 2));
+            f(obj);
+        };
+        let mut shell: *mut c_void = std::ptr::null_mut();
+        if CoCreateInstance(&CLSID_IMMERSIVE_SHELL, std::ptr::null_mut(), CLSCTX_ALL, &IID_SERVICE_PROVIDER, &mut shell) < 0 || shell.is_null() {
+            return false;
+        }
+        let mut mgr: *mut c_void = std::ptr::null_mut();
+        let qs: QueryService = std::mem::transmute(method(shell, 3));
+        let ok = qs(shell, &SID_VDM_INTERNAL, &IID_VDM_INTERNAL_19041, &mut mgr) >= 0 && !mgr.is_null();
+        release(shell);
+        if !ok {
+            return false;
+        }
+        // Таблица методов (после трёх методов IUnknown): 3 GetCount, 4 MoveViewToDesktop, 5 CanViewMoveDesktops,
+        // 6 GetCurrentDesktop, 7 GetDesktops, 8 GetAdjacentDesktop, 9 SwitchDesktop, 10 CreateDesktopW,
+        // 11 RemoveDesktop, 12 FindDesktop.
+        let guid: GUID = std::mem::transmute(*id);
+        let mut desk: *mut c_void = std::ptr::null_mut();
+        let find: FindDesktop = std::mem::transmute(method(mgr, 12));
+        let mut done = false;
+        if find(mgr, &guid, &mut desk) >= 0 && !desk.is_null() {
+            let switch: SwitchDesktop = std::mem::transmute(method(mgr, 9));
+            done = switch(mgr, desk) >= 0;
+            release(desk);
+        }
+        release(mgr);
+        done
+    }
+}
+
+/// Идёт переход по столам — новые клики по точкам не принимаются.
+static SWITCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Переключиться на стол со сдвигом delta (минус — влево). Сначала сразу на нужный стол (switch_direct),
+/// а если Windows не дала — через Ctrl+Win+стрелки, как это делает пользователь с клавиатуры.
+/// Пошаговый переход мелькает всеми промежуточными столами, поэтому он только запасной.
+///
+/// По шагам — по одному: нажать, дождаться, пока Windows сменит стол (видно в реестре), чуть подождать.
+/// Все нажатия одной пачкой не доходят: с 1-го стола на пустой 4-й переход останавливался на 2-м
+/// или 3-м (3 из 3 попыток), по шагам — доходил 3 из 3, шаг 40–70 мс (проверка 08.12.2026).
+/// Идёт в отдельном потоке, чтобы панель не замирала на время перехода.
 pub fn switch_desktop(delta: isize) {
-    if delta == 0 {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    if delta == 0 || SWITCHING.load(Ordering::Acquire) {
         return;
     }
-    let arrow = if delta < 0 { VK_LEFT } else { VK_RIGHT };
-    let mut seq = vec![key(VK_CONTROL, false, false), key(VK_LWIN, false, true)];
-    for _ in 0..delta.unsigned_abs() {
-        seq.push(key(arrow, false, true));
-        seq.push(key(arrow, true, true));
+    // Сразу на нужный стол, одной анимацией; не вышло — по шагам (ниже).
+    let (count, start) = crate::sensors::desktops();
+    let target = (start as isize + delta).clamp(0, count as isize - 1) as usize;
+    if let Some(id) = crate::sensors::desktop_ids().get(target) {
+        if unsafe { switch_direct(id) } {
+            return;
+        }
     }
-    seq.push(key(VK_LWIN, true, true));
-    seq.push(key(VK_CONTROL, true, false));
-    unsafe { SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32) };
+    if SWITCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let (count, start) = crate::sensors::desktops();
+        let target = (start as isize + delta).clamp(0, count as isize - 1) as usize;
+        // Шагов не больше, чем столов: если Windows куда-то не пускает, не крутимся бесконечно.
+        for _ in 0..count {
+            let from = crate::sensors::desktops().1;
+            if from == target {
+                break;
+            }
+            let arrow = if target < from { VK_LEFT } else { VK_RIGHT };
+            let seq = [
+                key(VK_CONTROL, false, false),
+                key(VK_LWIN, false, true),
+                key(arrow, false, true),
+                key(arrow, true, true),
+                key(VK_LWIN, true, true),
+                key(VK_CONTROL, true, false),
+            ];
+            unsafe { SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32) };
+            let t = Instant::now();
+            while crate::sensors::desktops().1 == from && t.elapsed() < Duration::from_millis(1500) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        SWITCHING.store(false, Ordering::Release);
+    });
 }
