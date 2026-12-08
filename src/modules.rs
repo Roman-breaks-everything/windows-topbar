@@ -66,8 +66,8 @@ fn parse_icon(name: &str, v: &str) -> Result<Option<Icon>, String> {
 #[derive(PartialEq, Clone)]
 pub enum Content {
     Text(String),
-    /// accent — акцентный цвет Windows, если color = "accent".
-    Dots { count: usize, current: usize, accent: Option<u32> },
+    /// accent — акцентный цвет Windows, если color = "accent". occupied — бит i: на столе i есть окна.
+    Dots { count: usize, current: usize, accent: Option<u32>, occupied: u64 },
     /// Значок батареи (Lucide) и текст рядом.
     /// low — заряд кончается, значок красный. time — расчётное время работы от батареи.
     Battery { glyph: String, low: bool, time: Option<String>, text: String },
@@ -344,7 +344,8 @@ impl Module {
             Source::Desktops => {
                 let (count, current) = sensors::desktops();
                 let accent = if self.accent { crate::theme::accent_color() } else { None };
-                Content::Dots { count, current, accent }
+                let occupied = crate::vdesk::occupied(&sensors::desktop_ids());
+                Content::Dots { count, current, accent, occupied }
             }
             Source::Gpu(vendor) => {
                 let g = crate::gpu::sample(*vendor, self.format.contains("{temp}"));

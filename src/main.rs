@@ -17,6 +17,7 @@ mod privacy;
 mod sensors;
 mod stats;
 mod theme;
+mod vdesk;
 mod watch;
 mod weather;
 
@@ -670,6 +671,8 @@ unsafe fn apply_backdrop(hwnd: HWND) {
 /// N = его интервал / такт (округлённо). Рабочие столы и приватность обновляются по уведомлениям
 /// из реестра, в такт они входят, только если уведомления не работают.
 const TICK_TIMER: usize = 0xFFFB;
+/// Как часто проверять, на каких столах есть окна (модуль desktops), мс.
+const OCCUPANCY_MS: u32 = 2000;
 
 struct Tick {
     /// Для каждого модуля: каждый какой такт его обновлять; None — модуль обновляется не по такту.
@@ -697,7 +700,13 @@ unsafe fn start_module_timers(hwnd: HWND) {
     let intervals = with_app(|a| {
         a.modules
             .iter()
-            .map(|m| (!(desktops_ok && m.is_desktops() || privacy_ok && m.is_privacy())).then_some(m.interval))
+            .map(|m| match () {
+                // Столы переключаются по уведомлению из реестра, а окна на них — только опросом:
+                // открыли, закрыли или перетащили окно — реестр не меняется.
+                _ if desktops_ok && m.is_desktops() => Some(OCCUPANCY_MS),
+                _ if privacy_ok && m.is_privacy() => None,
+                _ => Some(m.interval),
+            })
             .collect::<Vec<_>>()
     })
     .unwrap_or_default();
@@ -766,6 +775,8 @@ struct Painter {
     fonts: [HFONT; 3],
     old_font: HGDIOBJ,
     texts: RefCell<Vec<(i32, i32, Vec<u16>, u32, usize)>>,
+    /// Размер значка в пикселях — для своих значков (icons::drawn), которые рисуются чертами.
+    icon_px: f32,
 }
 
 thread_local! {
@@ -816,7 +827,7 @@ impl Painter {
                     *c = (sig, Default::default());
                 }
             });
-            Painter { g, hdc, fonts, old_font, texts: RefCell::new(Vec::new()) }
+            Painter { g, hdc, fonts, old_font, texts: RefCell::new(Vec::new()), icon_px }
         }
     }
 
@@ -835,6 +846,9 @@ impl Painter {
     /// У значков Lucide поля по бокам разные (Bluetooth узкий, процессор широкий), поэтому промежутки
     /// между модулями считаются от рисунка, а не от ширины символа. Не значок одним символом — по ширине.
     unsafe fn ink(&self, font: usize, t: &[u16]) -> (i32, i32) {
+        if t.len() == 1 && crate::icons::drawn(t[0]).is_some() {
+            return (0, self.icon_px.round() as i32);
+        }
         if t.len() == 1 {
             if let Some(v) = GLYPHS.with_borrow(|c| c.1.get(&(font, t[0], -1)).copied()) {
                 return (v.0, v.1);
@@ -869,6 +883,9 @@ impl Painter {
     /// Строка шрифта (как раньше) ставит рисунок Lucide на 1,5 px ниже центра: у него разные поля сверху и снизу.
     /// Для текста передавать «0»: тогда по центру встают цифры. Не один символ — по высоте строки.
     unsafe fn ink_y(&self, font: usize, t: &[u16], h: i32) -> f32 {
+        if t.len() == 1 && crate::icons::drawn(t[0]).is_some() {
+            return ((h as f32 - self.icon_px) / 2.0).round();
+        }
         if t.len() == 1 {
             if let Some(v) = GLYPHS.with_borrow(|c| c.1.get(&(font, t[0], h)).copied()) {
                 return v.2;
@@ -908,6 +925,14 @@ impl Painter {
     }
 
     unsafe fn text_in(&self, font: usize, t: &[u16], x: f32, y: f32, color: u32) {
+        // Свой значок — черты капсулами (GDI+), а не символ шрифта. (x, y) — левый верхний угол клетки значка.
+        if let Some(lines) = (t.len() == 1).then(|| crate::icons::drawn(t[0])).flatten() {
+            let k = self.icon_px / 24.0;
+            for &(x0, x1, gy) in lines {
+                unsafe { self.pill(x + (x0 - 1.0) * k, y + (gy - 1.0) * k, (x1 - x0 + 2.0) * k, 2.0 * k, color) };
+            }
+            return;
+        }
         self.texts.borrow_mut().push((x.round() as i32, y.round() as i32, t.to_vec(), color, font));
     }
 
@@ -990,7 +1015,8 @@ enum Item {
     /// icon: (символ, шрифт), igap — отступ между значком и текстом.
     Text { module: Option<usize>, icon: Option<(Vec<u16>, usize)>, igap: i32, text: Vec<u16>, color: u32 },
     /// stroke — толщина линии значков (Lucide: 2 из 24), чтобы кольца совпадали с ними.
-    Dots { module: usize, count: usize, current: usize, dot: i32, active: i32, gap: i32, color: u32, inactive: u32, kind: modules::DotKind, stroke: f32 },
+    /// occupied — бит i: на столе i есть окна (такая точка заливается, у остальных — кольцо).
+    Dots { module: usize, count: usize, current: usize, occupied: u64, dot: i32, active: i32, gap: i32, color: u32, inactive: u32, kind: modules::DotKind, stroke: f32 },
     /// Батарея: [время работы] значок [процент]. Значок из шрифта значков, при низком заряде красный.
     Battery { module: usize, lead: (Vec<u16>, usize), glyph: Vec<u16>, glyph_color: u32, text: Vec<u16>, color: u32, gap: i32 },
     /// Значки из шрифта значков подряд, у каждого свой цвет.
@@ -1142,10 +1168,11 @@ unsafe fn paint(hwnd: HWND) {
                         text: t.encode_utf16().collect(),
                         color,
                     },
-                    Content::Dots { count, current, accent } => Item::Dots {
+                    Content::Dots { count, current, accent, occupied } => Item::Dots {
                         module: *i,
                         count: *count,
                         current: *current,
+                        occupied: *occupied,
                         dot: scale(m.dots.dot, d),
                         active: scale(m.dots.active_width, d),
                         gap: scale(m.dots.gap, d),
@@ -1243,7 +1270,7 @@ unsafe fn paint(hwnd: HWND) {
                                 hits.push(Hit { x0: x - gap / 2, x1: x + iw + gap / 2, module: *m, dot: None });
                             }
                         }
-                        Item::Dots { module, count, current, dot, active, gap: dgap, color, inactive, kind, stroke } => {
+                        Item::Dots { module, count, current, occupied, dot, active, gap: dgap, color, inactive, kind, stroke } => {
                             let top = (h - dot) as f32 / 2.0;
                             let mut dx = x;
                             for i in 0..*count {
@@ -1253,6 +1280,8 @@ unsafe fn paint(hwnd: HWND) {
                                     (modules::DotKind::Ring, true) => p.pill_outline(fx, top, fw, fd, *color, *stroke),
                                     (_, true) => p.pill(fx, top, fw, fd, *color),
                                     (modules::DotKind::Filled, false) => p.circle(fx, top, fd, *inactive),
+                                    // Стол с окнами — залитая точка, пустой — кольцо (как на панели Fedora).
+                                    (modules::DotKind::Outline, false) if occupied >> i & 1 == 1 => p.circle(fx, top, fd, *inactive),
                                     (_, false) => p.pill_outline(fx, top, fd, fd, *inactive, *stroke),
                                 }
                                 hits.push(Hit { x0: dx - dgap / 2, x1: dx + dw + dgap / 2, module: *module, dot: Some(i) });

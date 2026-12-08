@@ -145,6 +145,13 @@ pub fn session_vd_key() -> String {
     format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}\VirtualDesktops")
 }
 
+/// Столы по порядку: сырые 16 байт GUID, как в реестре. Пусто — второй стол ни разу не создавали.
+pub fn desktop_ids() -> Vec<[u8; 16]> {
+    reg_binary(VD_KEY, "VirtualDesktopIDs")
+        .map(|v| v.chunks_exact(16).map(|c| c.try_into().unwrap()).collect())
+        .unwrap_or_default()
+}
+
 /// (число столов, индекс текущего).
 pub fn desktops() -> (usize, usize) {
     let Some(ids) = reg_binary(VD_KEY, "VirtualDesktopIDs").filter(|v| v.len() >= 16) else {

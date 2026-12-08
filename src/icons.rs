@@ -14,6 +14,19 @@ pub const LUCIDE_FAMILY: &str = "lucide";
 /// Старые короткие имена из прежних версий конфигов.
 const ALIASES: &[(&str, &str)] = &[("temp", "thermometer"), ("ram", "memory-stick"), ("bolt", "zap")];
 
+/// Свои значки, которых нет в Lucide: панель рисует их сама скруглёнными чертами толщиной как у Lucide
+/// (2 из 24). Черта — (x начала, x конца, y) в сетке 24×24, как у значков Lucide.
+/// Символ — из личной области Unicode, которого нет во встроенном шрифте.
+const DRAWN: &[(&str, char, &[(f32, f32, f32)])] = &[
+    // Туман: три черты вразнобой, чтобы не путать с меню-«бургером».
+    ("fog-lines", '\u{F8F0}', &[(3.0, 15.0, 6.0), (9.0, 21.0, 12.0), (4.5, 16.5, 18.0)]),
+];
+
+/// Черты своего значка, если символ — свой значок.
+pub fn drawn(c: u16) -> Option<&'static [(f32, f32, f32)]> {
+    DRAWN.iter().find(|(_, ch, _)| *ch as u32 == c as u32).map(|(_, _, lines)| *lines)
+}
+
 /// Сделать встроенный шрифт доступным GDI в этом процессе.
 pub fn register_font() {
     use windows_sys::Win32::Graphics::Gdi::AddFontMemResourceEx;
@@ -37,6 +50,9 @@ fn names() -> &'static HashMap<&'static str, char> {
 /// Символ значка Lucide по имени.
 pub fn lucide(name: &str) -> Option<char> {
     let name = ALIASES.iter().find(|(a, _)| *a == name).map_or(name, |(_, n)| n);
+    if let Some((_, c, _)) = DRAWN.iter().find(|(n, _, _)| *n == name) {
+        return Some(*c);
+    }
     names().get(name).copied()
 }
 
@@ -51,4 +67,20 @@ pub fn resolve(value: &str) -> Result<String, String> {
 /// Символ по имени, которое точно есть во встроенном списке.
 pub fn glyph(name: &str) -> String {
     lucide(name).map(String::from).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawn_icon_resolves_by_name() {
+        let g = resolve("fog-lines").unwrap();
+        let c = g.encode_utf16().next().unwrap();
+        assert_eq!(g.chars().count(), 1);
+        assert_eq!(drawn(c).map(|l| l.len()), Some(3));
+        // В шрифте Lucide этого символа нет — иначе вместо черт нарисовался бы его глиф.
+        assert!(!LUCIDE_NAMES.lines().any(|l| l.ends_with(&format!(" {:x}", c))));
+        assert!(drawn('a' as u16).is_none());
+    }
 }

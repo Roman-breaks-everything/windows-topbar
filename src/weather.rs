@@ -79,9 +79,9 @@ pub const KINDS: &[(&str, &str)] = &[
     ("partly", "cloud-sun"),        // переменная облачность
     ("partly_night", "cloud-moon"), // переменная облачность ночью
     ("overcast", "cloud"),          // пасмурно
-    ("fog", "cloud-fog"),           // туман
+    ("fog", "fog-lines"),           // туман (свой значок: три черты вразнобой, см. icons.rs)
     ("rain", "cloud-rain"),         // дождь, морось, ливень
-    ("snow", "cloud-snow"),         // снег
+    ("snow", "snowflake"),          // снег (cloud-snow на панели похож на дождь)
     ("thunder", "cloud-lightning"), // гроза
 ];
 
