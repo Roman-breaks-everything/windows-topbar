@@ -155,7 +155,8 @@ impl Module {
             }
             "weather" => {
                 let (Some(lat), Some(lon)) = (cfg.latitude, cfg.longitude) else {
-                    return Err(format!("{name}: нужны latitude и longitude"));
+                    // Координат в шаблоне нет: место у каждого своё. Сообщение видно на панели вместо погоды.
+                    return Err(format!("{name}: укажите координаты — latitude и longitude в %APPDATA%\\topbar\\modules\\{name}.toml"));
                 };
                 (Source::Weather(crate::weather::Weather::new(lat, lon, cfg.refresh.unwrap_or(15))), "{temp}°C", 5000)
             }
