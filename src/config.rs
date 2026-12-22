@@ -12,6 +12,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("modules/cpu.toml", include_str!("../defaults/modules/cpu.toml")),
     ("modules/temp.toml", include_str!("../defaults/modules/temp.toml")),
     ("modules/ram.toml", include_str!("../defaults/modules/ram.toml")),
+    ("modules/pagefile.toml", include_str!("../defaults/modules/pagefile.toml")),
     ("modules/power.toml", include_str!("../defaults/modules/power.toml")),
     ("modules/desktops.toml", include_str!("../defaults/modules/desktops.toml")),
     ("modules/battery.toml", include_str!("../defaults/modules/battery.toml")),

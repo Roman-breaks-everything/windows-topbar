@@ -14,6 +14,7 @@ enum Source {
     Cpu(Cpu),
     Temp(Temp),
     Ram,
+    PageFile,
     Power,
     Desktops,
     Battery,
@@ -131,7 +132,7 @@ pub struct Module {
     mega_upload: String,
 }
 
-const KINDS: &str = "clock, cpu, temp, ram, power, battery, desktops, gpu, weather, privacy, mega, bluetooth";
+const KINDS: &str = "clock, cpu, temp, ram, pagefile, power, battery, desktops, gpu, weather, privacy, mega, bluetooth";
 
 impl Module {
     pub fn new(name: &str, cfg: ModuleCfg) -> Result<Self, String> {
@@ -141,6 +142,7 @@ impl Module {
             "cpu" => (Source::Cpu(Cpu::default()), "CPU {usage}%", 1000),
             "temp" => (Source::Temp(Temp::new()), "{temp}°C", 2000),
             "ram" => (Source::Ram, "RAM {percent}%", 2000),
+            "pagefile" => (Source::PageFile, "{percent}\u{202F}%", 2000),
             "power" => (Source::Power, "", 2000),
             "desktops" => (Source::Desktops, "", 200),
             "battery" => (Source::Battery, "{percent}%", 2000),
@@ -215,6 +217,7 @@ impl Module {
             "cpu" => "cpu",
             "temp" => "thermometer",
             "ram" => "memory-stick",
+            "pagefile" => "file-memory",
             "power" => "zap",
             "gpu" => "gpu",
             "mega" => mega_sync.as_str(),
@@ -336,6 +339,18 @@ impl Module {
                 let v = sensors::ram_percent().map_or(NA.to_string(), |v| v.to_string());
                 Content::Text(self.format.replace("{percent}", &v))
             }
+            // Файл подкачки: {percent} — занято, %; {used} и {total} — ГБ. Подкачка выключена — модуль скрыт.
+            Source::PageFile => Content::Text(match sensors::pagefile() {
+                Some(p) if p.total == 0 => String::new(),
+                Some(p) => {
+                    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+                    self.format
+                        .replace("{percent}", &(p.used * 100 / p.total).to_string())
+                        .replace("{used}", &decimal(p.used as f64 / GB))
+                        .replace("{total}", &decimal(p.total as f64 / GB))
+                }
+                None => self.format.replace("{percent}", NA).replace("{used}", NA).replace("{total}", NA),
+            }),
             Source::Power => Content::Text(match sensors::power() {
                 Power::Discharging(w) => self.format_discharging.replace("{watts}", &decimal(w)),
                 Power::Charging(w) => self.format_charging.replace("{watts}", &decimal(w)),

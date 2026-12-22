@@ -771,8 +771,9 @@ fn argb(color: u32, alpha: u8) -> u32 {
 struct Painter {
     g: *mut gp::GpGraphics,
     hdc: HDC,
-    /// [текст, значки (icon_font, по умолчанию встроенный Lucide), значки Segoe UI Symbol]
-    fonts: [HFONT; 3],
+    /// [текст, значки (icon_font, по умолчанию встроенный Lucide), значки Segoe UI Symbol,
+    ///  значки вдвое меньше — вложенная часть составных значков (icons::composed)]
+    fonts: [HFONT; 4],
     old_font: HGDIOBJ,
     texts: RefCell<Vec<(i32, i32, Vec<u16>, u32, usize)>>,
     /// Размер значка в пикселях — для своих значков (icons::drawn), которые рисуются чертами.
@@ -788,6 +789,9 @@ thread_local! {
 }
 
 const FONT_TEXT: usize = 0;
+/// Шрифт вложенной части составного значка: icon_font, размер — доля от значка.
+const FONT_SMALL: usize = 3;
+const SMALL_K: f32 = 0.5;
 
 fn icon_font(icon: &modules::Icon) -> usize {
     if icon.symbol { 2 } else { 1 }
@@ -819,6 +823,7 @@ impl Painter {
                 make_font(face, em_px),
                 make_font(icon_face, icon_px),
                 make_font("Segoe UI Symbol", icon_px), // погода: дождь, снег, гроза, туман
+                make_font(icon_face, icon_px * SMALL_K),
             ];
             let old_font = SelectObject(hdc, fonts[FONT_TEXT]);
             let sig = format!("{face}|{em_px}|{icon_face}|{icon_px}");
@@ -848,6 +853,10 @@ impl Painter {
     unsafe fn ink(&self, font: usize, t: &[u16]) -> (i32, i32) {
         if t.len() == 1 && crate::icons::drawn(t[0]).is_some() {
             return (0, self.icon_px.round() as i32);
+        }
+        // Составной значок занимает место основного символа.
+        if let Some((base, ..)) = (t.len() == 1).then(|| crate::icons::composed(t[0])).flatten() {
+            return unsafe { self.ink(font, &[base]) };
         }
         if t.len() == 1 {
             if let Some(v) = GLYPHS.with_borrow(|c| c.1.get(&(font, t[0], -1)).copied()) {
@@ -886,6 +895,9 @@ impl Painter {
         if t.len() == 1 && crate::icons::drawn(t[0]).is_some() {
             return ((h as f32 - self.icon_px) / 2.0).round();
         }
+        if let Some((base, ..)) = (t.len() == 1).then(|| crate::icons::composed(t[0])).flatten() {
+            return unsafe { self.ink_y(font, &[base], h) };
+        }
         if t.len() == 1 {
             if let Some(v) = GLYPHS.with_borrow(|c| c.1.get(&(font, t[0], h)).copied()) {
                 return v.2;
@@ -920,6 +932,26 @@ impl Painter {
         }
     }
 
+    /// Рисунок символа по высоте внутри строки шрифта: (верх от начала строки, высота), пиксели.
+    unsafe fn ink_v(&self, font: usize, c: u16) -> (i32, i32) {
+        if let Some(v) = GLYPHS.with_borrow(|g| g.1.get(&(font, c, -2)).copied()) {
+            return (v.0, v.1);
+        }
+        let r = unsafe {
+            SelectObject(self.hdc, self.fonts[font]);
+            let mut tm: TEXTMETRICW = zeroed();
+            GetTextMetricsW(self.hdc, &mut tm);
+            let mut gm: GLYPHMETRICS = zeroed();
+            let one = FIXED { fract: 0, value: 1 };
+            let mat = MAT2 { eM11: one, eM12: FIXED { fract: 0, value: 0 }, eM21: FIXED { fract: 0, value: 0 }, eM22: one };
+            let ok = GetGlyphOutlineW(self.hdc, c as u32, GGO_METRICS, &mut gm, 0, null_mut(), &mat) != GDI_ERROR as u32;
+            SelectObject(self.hdc, self.fonts[FONT_TEXT]);
+            if ok { (tm.tmAscent - gm.gmptGlyphOrigin.y, gm.gmBlackBoxY as i32) } else { (0, tm.tmHeight) }
+        };
+        GLYPHS.with_borrow_mut(|g| g.1.insert((font, c, -2), (r.0, r.1, 0.0)));
+        r
+    }
+
     unsafe fn text(&self, t: &[u16], x: f32, y: f32, color: u32) {
         unsafe { self.text_in(FONT_TEXT, t, x, y, color) }
     }
@@ -930,6 +962,22 @@ impl Painter {
             let k = self.icon_px / 24.0;
             for &(x0, x1, gy) in lines {
                 unsafe { self.pill(x + (x0 - 1.0) * k, y + (gy - 1.0) * k, (x1 - x0 + 2.0) * k, 2.0 * k, color) };
+            }
+            return;
+        }
+        // Составной значок: основной символ как обычно, вложенный — мельче, по центру рисунка основного
+        // по горизонтали и на заданной доле его высоты.
+        if let Some((base, small, cy)) = (t.len() == 1).then(|| crate::icons::composed(t[0])).flatten() {
+            unsafe {
+                let (bl, bw) = self.ink(font, &[base]);
+                let (bt, bh) = self.ink_v(font, base);
+                let (sl, sw) = self.ink(FONT_SMALL, &[small]);
+                let (st, sh) = self.ink_v(FONT_SMALL, small);
+                let sx = x + bl as f32 + (bw - sw) as f32 / 2.0 - sl as f32;
+                let sy = y + bt as f32 + bh as f32 * cy - sh as f32 / 2.0 - st as f32;
+                let mut texts = self.texts.borrow_mut();
+                texts.push((x.round() as i32, y.round() as i32, vec![base], color, font));
+                texts.push((sx.round() as i32, sy.round() as i32, vec![small], color, FONT_SMALL));
             }
             return;
         }

@@ -27,7 +27,7 @@ spacing = 16           # расстояние между модулями
 [zones]
 left = ["desktops", "weather"]
 center = ["clock"]
-right = ["mega", "bluetooth", "privacy", "cpu", "temp", "ram", "igpu", "dgpu", "power", "battery"]
+right = ["mega", "bluetooth", "privacy", "cpu", "temp", "ram", "pagefile", "igpu", "dgpu", "power", "battery"]
 
 # Горячие углы: упереть курсор в угол экрана над панелью и подержать delay мс.
 # Действие: "task_view" — представление задач (как Win+Tab), "" — угол выключен,

@@ -22,6 +22,19 @@ const DRAWN: &[(&str, char, &[(f32, f32, f32)])] = &[
     ("fog-lines", '\u{F8F0}', &[(3.0, 15.0, 6.0), (9.0, 21.0, 12.0), (4.5, 16.5, 18.0)]),
 ];
 
+/// Составные значки: символ шрифта значков в полный размер и второй, уменьшенный вдвое, внутри него.
+/// (имя, свой символ из личной области Unicode, основной символ, вложенный,
+/// где центр вложенного по высоте рисунка основного: 0 — верх, 1 — низ).
+const COMPOSED: &[(&str, char, char, char, f32)] = &[
+    // Файл подкачки: лист-файл (file) с планкой памяти (memory-stick) внутри.
+    ("file-memory", '\u{F8F1}', '\u{E0C0}', '\u{E445}', 0.6),
+];
+
+/// Составной значок: (основной символ, вложенный, центр вложенного по высоте 0..1).
+pub fn composed(c: u16) -> Option<(u16, u16, f32)> {
+    COMPOSED.iter().find(|(_, ch, ..)| *ch as u32 == c as u32).map(|(_, _, b, s, y)| (*b as u16, *s as u16, *y))
+}
+
 /// Черты своего значка, если символ — свой значок.
 pub fn drawn(c: u16) -> Option<&'static [(f32, f32, f32)]> {
     DRAWN.iter().find(|(_, ch, _)| *ch as u32 == c as u32).map(|(_, _, lines)| *lines)
@@ -53,6 +66,9 @@ pub fn lucide(name: &str) -> Option<char> {
     if let Some((_, c, _)) = DRAWN.iter().find(|(n, _, _)| *n == name) {
         return Some(*c);
     }
+    if let Some((_, c, ..)) = COMPOSED.iter().find(|(n, ..)| *n == name) {
+        return Some(*c);
+    }
     names().get(name).copied()
 }
 
@@ -82,5 +98,17 @@ mod tests {
         // В шрифте Lucide этого символа нет — иначе вместо черт нарисовался бы его глиф.
         assert!(!LUCIDE_NAMES.lines().any(|l| l.ends_with(&format!(" {:x}", c))));
         assert!(drawn('a' as u16).is_none());
+    }
+
+    #[test]
+    fn composed_icon_resolves_by_name() {
+        let g = resolve("file-memory").unwrap();
+        let c = g.encode_utf16().next().unwrap();
+        let (base, small, _) = composed(c).expect("составной значок");
+        // Части — настоящие символы Lucide, а свой символ в шрифте не занят.
+        assert_eq!(lucide("file").map(|ch| ch as u16), Some(base));
+        assert_eq!(lucide("memory-stick").map(|ch| ch as u16), Some(small));
+        assert!(!LUCIDE_NAMES.lines().any(|l| l.ends_with(&format!(" {:x}", c))));
+        assert!(drawn(c).is_none() && composed('a' as u16).is_none());
     }
 }

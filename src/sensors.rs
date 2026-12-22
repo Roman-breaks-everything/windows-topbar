@@ -59,6 +59,70 @@ pub fn ram_percent() -> Option<u32> {
     }
 }
 
+// ---------- Файл подкачки ----------
+
+/// SYSTEM_PAGEFILE_INFORMATION: по записи на каждый файл подкачки, размеры в страницах.
+#[repr(C)]
+struct PageFileInfo {
+    next: u32,
+    total: u32,
+    in_use: u32,
+    peak: u32,
+    name_len: u16,
+    name_max: u16,
+    name_buf: *const u16,
+}
+
+const SYSTEM_PAGEFILE_INFORMATION: i32 = 18;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+
+
+/// Файлы подкачки вместе: занято и размер, байты.
+pub struct PageFile {
+    pub used: u64,
+    pub total: u64,
+}
+
+/// Занятость файлов подкачки. Some с total = 0 — подкачка выключена; None — запрос не удался.
+/// GlobalMemoryStatusEx тут не годится: его «PageFile» — общий лимит выделения (память + подкачка).
+pub fn pagefile() -> Option<PageFile> {
+    unsafe {
+        let mut si: windows_sys::Win32::System::SystemInformation::SYSTEM_INFO = zeroed();
+        windows_sys::Win32::System::SystemInformation::GetSystemInfo(&mut si);
+        let page = si.dwPageSize.max(1) as u64;
+        // Буфер из u64 — выравнивание под указатель в записи.
+        let mut buf = vec![0u64; 128];
+        loop {
+            let mut ret = 0u32;
+            let len = (buf.len() * 8) as u32;
+            let st = windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation(SYSTEM_PAGEFILE_INFORMATION, buf.as_mut_ptr() as _, len, &mut ret);
+            if st == STATUS_INFO_LENGTH_MISMATCH && buf.len() < 64 * 1024 {
+                buf.resize((ret as usize / 8 + 1).max(buf.len() * 2), 0);
+                continue;
+            }
+            if st < 0 {
+                return None;
+            }
+            let mut r = PageFile { used: 0, total: 0 };
+            if ret == 0 {
+                return Some(r); // файлов подкачки нет
+            }
+            let base = buf.as_ptr() as *const u8;
+            let mut off = 0usize;
+            loop {
+                let e = &*(base.add(off) as *const PageFileInfo);
+                r.used += e.in_use as u64 * page;
+                r.total += e.total as u64 * page;
+                if e.next == 0 || off + e.next as usize >= ret as usize {
+                    break;
+                }
+                off += e.next as usize;
+            }
+            return Some(r);
+        }
+    }
+}
+
 // ---------- Температура: счётчик Thermal Zone Information (Кельвины) ----------
 
 pub struct Temp {
@@ -229,5 +293,15 @@ pub fn power() -> Power {
         Some(w) if s.Discharging != 0 => Power::Discharging(w),
         _ if s.AcOnLine != 0 => Power::Ac,
         _ => Power::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pagefile_used_not_above_total() {
+        let p = super::pagefile().expect("NtQuerySystemInformation(SystemPageFileInformation)");
+        eprintln!("pagefile: used {} MB of {} MB", p.used >> 20, p.total >> 20);
+        assert!(p.used <= p.total, "used {} > total {}", p.used, p.total);
     }
 }
