@@ -40,8 +40,10 @@ You need Rust with the `stable-x86_64-pc-windows-gnu` toolchain (via rustup).
 .\build.ps1
 ```
 
-The result is `target\release\topbar.exe`. To start the bar with Windows, put a shortcut to it into
-the Startup folder (`Win+R` → `shell:startup`).
+After the build, `build.ps1` closes the running bar, copies `topbar.exe` to the project root and starts
+it. The working file is `topbar.exe` in the root; the `target` folder is only needed for building
+(`cargo clean` removes it). To start the bar with Windows, put a shortcut to `topbar.exe` into the
+Startup folder (`Win+R` → `shell:startup`).
 
 ## Configuration
 
