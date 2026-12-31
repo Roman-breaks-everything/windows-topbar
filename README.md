@@ -2,16 +2,20 @@
 
 [Русская версия](README.ru.md)
 
-A lightweight status bar at the top of the screen, in the spirit of Linux panels such as Waybar
-and KDE Plasma: virtual desktops, weather, clock and system monitor in one line. Windows don't
-slide under it: the bar reserves its space the same way the standard taskbar does.
+See your virtual desktops, CPU load, temperature and battery without opening anything. The bar sits at the top of the screen, keeps its own space so windows don't slide under it, and takes the look of your taskbar.
+
+- Also in the bar: weather, clock, RAM, GPU load, and an icon while an app uses the microphone, camera or location.
+- Arrange the modules with the mouse or turn off the ones you don't need.
+- One exe of about 2 MB: no installer, no admin rights, about 9 MB of memory.
+
+**[Download topbar.exe](https://github.com/Roman-breaks-everything/windows-topbar/releases/latest)** · Windows 10, 64-bit, not tested on Windows 11 · free, open source · English and Russian
 
 ![The bar across the whole screen width](docs/screenshot-bar.png)
 
 ![Modules on the right, close-up](docs/screenshot-modules.png)
 
-Written in Rust on top of Win32, no frameworks: one exe of about 2 MB, about 9 MB of memory,
-about 0.2% of one CPU core.
+In the spirit of Linux panels such as Waybar and KDE Plasma. Written in Rust on top of Win32, no
+frameworks: one exe of about 2 MB, about 9 MB of memory, about 0.2% of one CPU core.
 
 ## Features
 
