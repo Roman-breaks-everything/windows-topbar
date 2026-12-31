@@ -2,6 +2,8 @@
 
 [Русская версия](README.ru.md)
 
+A status bar for the top of your Windows 10 screen, in the spirit of Waybar: virtual desktop indicator, system monitor, weather and clock in one line.
+
 See your virtual desktops, CPU load, temperature and battery without opening anything. The bar sits at the top of the screen, keeps its own space so windows don't slide under it, and takes the look of your taskbar.
 
 - Also in the bar: weather, clock, RAM, GPU load, and an icon while an app uses the microphone, camera or location.
