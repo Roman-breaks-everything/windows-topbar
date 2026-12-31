@@ -134,6 +134,22 @@ pub struct Module {
 
 const KINDS: &str = "clock, cpu, temp, ram, pagefile, power, battery, desktops, gpu, weather, privacy, mega, bluetooth";
 
+/// Значок батареи (имя Lucide) и «заряд кончается»: от сети — батарея с молнией внутри, иначе 4 уровня заряда.
+fn battery_icon(p: u32, ac: bool, charging: bool) -> (&'static str, bool) {
+    let icon = if ac || charging {
+        "battery-charging"
+    } else if p > 66 {
+        "battery-full"
+    } else if p > 33 {
+        "battery-medium"
+    } else if p > 10 {
+        "battery-low"
+    } else {
+        "battery"
+    };
+    (icon, !ac && p <= 20)
+}
+
 impl Module {
     pub fn new(name: &str, cfg: ModuleCfg) -> Result<Self, String> {
         let kind = cfg.kind.clone().unwrap_or_else(|| name.to_string());
@@ -151,21 +167,30 @@ impl Module {
                     "nvidia" => crate::gpu::VENDOR_NVIDIA,
                     "amd" => crate::gpu::VENDOR_AMD,
                     "intel" => crate::gpu::VENDOR_INTEL,
-                    other => return Err(format!("{name}: adapter «{other}» — нужен nvidia, amd или intel")),
+                    other => return Err(trf!("{name}: adapter «{other}» — нужен nvidia, amd или intel", "{name}: adapter \"{other}\": use nvidia, amd or intel")),
                 };
                 (Source::Gpu(vendor), "GPU {load}%", 2000)
             }
             "weather" => {
-                let (Some(lat), Some(lon)) = (cfg.latitude, cfg.longitude) else {
-                    // Координат в шаблоне нет: место у каждого своё. Сообщение видно на панели вместо погоды.
-                    return Err(format!("{name}: укажите координаты — latitude и longitude в %APPDATA%\\topbar\\modules\\{name}.toml"));
+                let coords = cfg.latitude.zip(cfg.longitude);
+                let city = cfg.city.clone().filter(|c| !c.trim().is_empty());
+                let fahrenheit = match cfg.units.as_deref().unwrap_or("celsius") {
+                    "celsius" => false,
+                    "fahrenheit" => true,
+                    other => return Err(trf!("{name}: units «{other}» — есть celsius, fahrenheit", "{name}: units \"{other}\": available celsius, fahrenheit")),
                 };
-                (Source::Weather(crate::weather::Weather::new(lat, lon, cfg.refresh.unwrap_or(15))), "{temp}°C", 5000)
+                if let Some(s) = cfg.site.as_deref() {
+                    if crate::weather::site_url(s).is_none() {
+                        let keys: Vec<&str> = crate::weather::SITES.iter().map(|s| s.0).collect();
+                        return Err(trf!("{name}: site «{s}» — есть {}", "{name}: site \"{s}\": available {}", keys.join(", ")));
+                    }
+                }
+                (Source::Weather(crate::weather::Weather::new(coords, city, fahrenheit, cfg.refresh.unwrap_or(15))), "{temp}°C", 5000)
             }
             "privacy" => (Source::Privacy, "", 10000),
             "mega" => (Source::Mega(crate::mega::Mega::new()), "{percent}\u{202F}%", 3000),
             "bluetooth" => (Source::Bluetooth, "", 5000),
-            other => return Err(format!("{name}: неизвестный type «{other}», есть: {KINDS}")),
+            other => return Err(trf!("{name}: неизвестный type «{other}», есть: {KINDS}", "{name}: unknown type \"{other}\", available: {KINDS}")),
         };
         // privacy: значки и цвета по умолчанию, поверх — [icons] и [colors] из конфига.
         let mut privacy_caps = Vec::new();
@@ -173,10 +198,11 @@ impl Module {
             let names: Vec<&str> = crate::privacy::CAPS.iter().map(|c| c.1).collect();
             for k in cfg.icons.iter().flatten().map(|(k, _)| k).chain(cfg.colors.iter().flatten().map(|(k, _)| k)) {
                 if !names.contains(&k.as_str()) {
-                    return Err(format!("{name}: неизвестное устройство «{k}», есть: {}", names.join(", ")));
+                    return Err(trf!("{name}: неизвестное устройство «{k}», есть: {}", "{name}: unknown device \"{k}\", available: {}", names.join(", ")));
                 }
             }
-            for (key, cfg_name, label, glyph, col) in crate::privacy::CAPS {
+            for (key, cfg_name, glyph, col) in crate::privacy::CAPS {
+                let label = crate::privacy::label(key);
                 let glyph = cfg.icons.as_ref().and_then(|m| m.get(*cfg_name)).map_or(*glyph, |s| s.as_str());
                 let glyph = crate::icons::resolve(glyph).map_err(|e| format!("{name}: {e}"))?;
                 let color = match cfg.colors.as_ref().and_then(|m| m.get(*cfg_name)) {
@@ -199,13 +225,13 @@ impl Module {
                     "download" => mega_download = v.clone(),
                     "upload" => mega_upload = v.clone(),
                     "error" => mega_error = v.clone(),
-                    other => return Err(format!("{name}: в [icons] нет «{other}», есть: sync, download, upload, error")),
+                    other => return Err(trf!("{name}: в [icons] нет «{other}», есть: sync, download, upload, error", "{name}: no \"{other}\" in [icons], available: sync, download, upload, error")),
                 }
             }
             for (k, v) in cfg.colors.iter().flatten() {
                 match k.as_str() {
                     "error" => mega_error_color = parse_color(v).map_err(|e| format!("{name}: {e}"))?,
-                    other => return Err(format!("{name}: в [colors] нет «{other}», есть: error")),
+                    other => return Err(trf!("{name}: в [colors] нет «{other}», есть: error", "{name}: no \"{other}\" in [colors], available: error")),
                 }
             }
             mega_sync = crate::icons::resolve(&mega_sync).map_err(|e| format!("{name}: {e}"))?;
@@ -230,7 +256,7 @@ impl Module {
         for (k, g) in cfg.icons.clone().filter(|_| kind == "weather").unwrap_or_default() {
             if !weather_icons.contains_key(&k) {
                 let names: Vec<&str> = crate::weather::KINDS.iter().map(|(k, _)| *k).collect();
-                return Err(format!("{name}: в [icons] нет вида «{k}», есть: {}", names.join(", ")));
+                return Err(trf!("{name}: в [icons] нет вида «{k}», есть: {}", "{name}: no weather kind \"{k}\" in [icons], available: {}", names.join(", ")));
             }
             weather_icons.insert(k, g);
         }
@@ -243,7 +269,7 @@ impl Module {
         // mega — окно консоли с синками и передачами. on_click = "" — клик выключен.
         // В on_click подставляются {lat} и {lon} из конфига модуля.
         let default_click = match kind.as_str() {
-            "weather" => Some("https://yandex.ru/pogoda/?lat={lat}&lon={lon}"),
+            "weather" => crate::weather::site_url(cfg.site.as_deref().unwrap_or(crate::weather::default_site())),
             "mega" => Some("wsl.exe --cd ~ -e sh .local/bin/topbar-mega-info.sh"),
             "bluetooth" => Some("ms-settings:bluetooth"),
             _ => None,
@@ -257,12 +283,14 @@ impl Module {
             (Some(lat), Some(lon)) => s.replace("{lat}", &lat.to_string()).replace("{lon}", &lon.to_string()),
             _ => s,
         });
+        // Погода в °F: шаблоны из коробки пишут «°C» — подменяется; {unit} — «°C» или «°F».
+        let unit = if kind == "weather" && cfg.units.as_deref() == Some("fahrenheit") { "°F" } else { "°C" };
         let accent = cfg.color.as_deref() == Some("accent");
         let main_color = if accent { None } else { color(&cfg.color)? };
         let mut m = Module {
             name: name.to_string(),
             src,
-            format: cfg.format.unwrap_or_else(|| def_format.into()),
+            format: cfg.format.unwrap_or_else(|| def_format.into()).replace("°C", unit).replace("{unit}", unit),
             format_charging: cfg.format_charging.unwrap_or_else(|| "CHG {watts} W".into()),
             format_discharging: cfg.format_discharging.unwrap_or_else(|| "PWR {watts} W".into()),
             format_ac: cfg.format_ac.unwrap_or_else(|| "AC".into()),
@@ -276,7 +304,7 @@ impl Module {
                     "outline" => DotKind::Outline,
                     "ring" => DotKind::Ring,
                     "filled" => DotKind::Filled,
-                    other => return Err(format!("{name}: style «{other}» — есть outline, ring, filled")),
+                    other => return Err(trf!("{name}: style «{other}» — есть outline, ring, filled", "{name}: style \"{other}\": available outline, ring, filled")),
                 },
                 dot: cfg.dot.unwrap_or(10).max(1),
                 active_width: cfg.active_width.unwrap_or(24).max(1),
@@ -315,6 +343,10 @@ impl Module {
 
     pub fn is_desktops(&self) -> bool {
         matches!(self.src, Source::Desktops)
+    }
+
+    pub fn is_weather(&self) -> bool {
+        matches!(self.src, Source::Weather(_))
     }
 
     pub fn is_battery(&self) -> bool {
@@ -408,8 +440,22 @@ impl Module {
                 (Some(ic), false) => Content::Glyphs(vec![(ic.glyph.clone(), FG)]),
                 _ => Content::Text(String::new()),
             },
-            Source::Weather(w) => {
-                let d = w.poll();
+            Source::Weather(w) => 'w: {
+                // Координаты нашлись по городу — подставить их в ссылку по клику.
+                if self.on_click.as_deref().is_some_and(|c| c.contains("{lat}")) {
+                    if let Some((lat, lon)) = w.coords() {
+                        self.on_click = self.on_click.take().map(|c| c.replace("{lat}", &lat.to_string()).replace("{lon}", &lon.to_string()));
+                    }
+                }
+                let d = match w.poll() {
+                    crate::weather::Poll::Data(d) => Some(d),
+                    crate::weather::Poll::Pending => None,
+                    crate::weather::Poll::CityNotFound => break 'w Content::Text(trf!("{}: город не найден", "{}: city not found", self.name)),
+                    // Места в шаблоне нет: оно у каждого своё. Модуль на месте, правый клик по нему — настройки.
+                    crate::weather::Poll::NoPlace => {
+                        break 'w Content::Text(tr!("Погода: укажите город — правый клик", "Weather: set the city, right-click").to_string())
+                    }
+                };
                 if self.auto_icon {
                     let icon = d
                         .map(|d| self.weather_icons[crate::weather::kind(&d)].clone())
@@ -434,22 +480,10 @@ impl Module {
                     let (h, m) = (s / 3600, s % 3600 / 60);
                     self.time_format.replace("{h}", &h.to_string()).replace("{mm}", &format!("{m:02}")).replace("{m}", &m.to_string())
                 });
-                let p = b.percent.unwrap_or(0).min(100) as u32;
-                // Значки Lucide: от сети — батарея с молнией внутри, иначе 4 уровня заряда.
-                let icon = if b.ac || b.charging {
-                    "battery-charging"
-                } else if p > 66 {
-                    "battery-full"
-                } else if p > 33 {
-                    "battery-medium"
-                } else if p > 10 {
-                    "battery-low"
-                } else {
-                    "battery"
-                };
+                let (icon, low) = battery_icon(b.percent.unwrap_or(0).min(100) as u32, b.ac, b.charging);
                 Content::Battery {
                     glyph: crate::icons::glyph(icon),
-                    low: !b.ac && p <= 20,
+                    low,
                     time,
                     text: self.format.replace("{percent}", &v),
                 }
@@ -480,7 +514,7 @@ fn weekday_short(t: &SYSTEMTIME) -> String {
     let fmt: Vec<u16> = "ddd\0".encode_utf16().collect();
     let mut buf = [0u16; 32];
     let n = unsafe {
-        GetDateFormatEx(std::ptr::null(), 0, t, fmt.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, std::ptr::null())
+        GetDateFormatEx(crate::i18n::date_locale().map_or(std::ptr::null(), |l| l.as_ptr()), 0, t, fmt.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, std::ptr::null())
     };
     if n <= 1 {
         return String::new();
@@ -495,4 +529,96 @@ fn decimal(v: f64) -> String {
     let n = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SDECIMAL, buf.as_mut_ptr(), buf.len() as i32) };
     let sep = if n > 1 { String::from_utf16_lossy(&buf[..n as usize - 1]) } else { ".".into() };
     format!("{v:.1}").replace('.', &sep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(toml_text: &str) -> ModuleCfg {
+        toml::from_str(toml_text).expect("файл модуля в тесте")
+    }
+
+    #[test]
+    fn battery_icon_on_both_sides_of_each_band() {
+        // 4 уровня: 0–10, 11–33, 34–66, 67–100; красный — 20 и ниже.
+        for (p, icon) in [(0, "battery"), (10, "battery"), (11, "battery-low"), (33, "battery-low"), (34, "battery-medium"), (66, "battery-medium"), (67, "battery-full"), (100, "battery-full")] {
+            assert_eq!(battery_icon(p, false, false).0, icon, "{p}%");
+        }
+        assert!(battery_icon(20, false, false).1, "20% — красный");
+        assert!(!battery_icon(21, false, false).1, "21% — обычный");
+        assert!(battery_icon(0, false, false).1);
+        // От сети — молния и никогда не красный, даже на низком заряде.
+        assert_eq!(battery_icon(5, true, false), ("battery-charging", false));
+        assert_eq!(battery_icon(100, true, false), ("battery-charging", false));
+        // Заряжается (бывает и без флага ac) — молния.
+        assert_eq!(battery_icon(50, false, true).0, "battery-charging");
+    }
+
+    fn no_place() -> Content {
+        Content::Text(tr!("Погода: укажите город — правый клик", "Weather: set the city, right-click").to_string())
+    }
+
+    #[test]
+    fn weather_with_one_coordinate_asks_for_place() {
+        for text in ["type = \"weather\"\nlatitude = 40.18", "type = \"weather\"\nlongitude = 44.51", "type = \"weather\"", "type = \"weather\"\ncity = \"  \""] {
+            let m = Module::new("weather", cfg(text)).expect(text);
+            assert!(m.content == no_place(), "{text}");
+            assert!(m.is_weather());
+        }
+    }
+
+    #[test]
+    fn weather_rejects_unknown_units_and_site() {
+        assert!(Module::new("weather", cfg("type = \"weather\"\nunits = \"kelvin\"")).is_err());
+        assert!(Module::new("weather", cfg("type = \"weather\"\nsite = \"gismeteo\"")).is_err());
+        assert!(Module::new("weather", cfg("type = \"weather\"\nsite = \"windy\"\nunits = \"fahrenheit\"")).is_ok());
+    }
+
+    #[test]
+    fn weather_click_site_and_own_command() {
+        let m = Module::new("w", cfg("type = \"weather\"\nlatitude = 51.5\nlongitude = -0.12\nsite = \"windy\"")).unwrap();
+        let url = m.on_click.as_deref().unwrap();
+        assert!(url.contains("windy.com") && url.contains("51.5") && url.contains("-0.12") && !url.contains("{lat}"), "{url}");
+        // on_click главнее site.
+        let m = Module::new("w", cfg("type = \"weather\"\nlatitude = 51.5\nlongitude = -0.12\nsite = \"windy\"\non_click = \"https://example.com\"")).unwrap();
+        assert_eq!(m.on_click.as_deref(), Some("https://example.com"));
+        // on_click = "" — клик выключен.
+        let m = Module::new("w", cfg("type = \"weather\"\nlatitude = 51.5\nlongitude = -0.12\non_click = \"\"")).unwrap();
+        assert_eq!(m.on_click, None);
+    }
+
+    #[test]
+    fn weather_fahrenheit_replaces_unit_in_format() {
+        let m = Module::new("w", cfg("type = \"weather\"\nlatitude = 51.5\nlongitude = -0.12\nunits = \"fahrenheit\"")).unwrap();
+        assert_eq!(m.format, "{temp}°F");
+        let m = Module::new("w", cfg("type = \"weather\"\nlatitude = 51.5\nlongitude = -0.12\nformat = \"{temp}{unit}\"")).unwrap();
+        assert_eq!(m.format, "{temp}°C");
+    }
+
+    #[test]
+    fn two_modules_of_one_type_keep_own_settings() {
+        let a = Module::new("igpu", cfg("type = \"gpu\"\nadapter = \"amd\"\nformat = \"iGPU {load}%\"")).unwrap();
+        let b = Module::new("dgpu", cfg("type = \"gpu\"\nadapter = \"nvidia\"\nformat = \"dGPU {load}%\"\nformat_sleep = \"zz\"")).unwrap();
+        assert_eq!((a.name.as_str(), a.format.as_str(), a.format_sleep.as_str()), ("igpu", "iGPU {load}%", ""));
+        assert_eq!((b.name.as_str(), b.format.as_str(), b.format_sleep.as_str()), ("dgpu", "dGPU {load}%", "zz"));
+        assert!(matches!(a.src, Source::Gpu(v) if v == crate::gpu::VENDOR_AMD));
+        assert!(matches!(b.src, Source::Gpu(v) if v == crate::gpu::VENDOR_NVIDIA));
+    }
+
+    #[test]
+    fn numbers_on_the_edges_are_clamped() {
+        let m = Module::new("p", cfg("type = \"privacy\"\nrecent = 0")).unwrap();
+        assert_eq!(m.recent, 1);
+        let m = Module::new("p", cfg("type = \"privacy\"\nrecent = 50")).unwrap();
+        assert_eq!(m.recent, 20);
+        let m = Module::new("c", cfg("type = \"clock\"\ninterval = 0")).unwrap();
+        assert_eq!(m.interval, 100, "интервал 0 не должен будить панель без остановки");
+        let m = Module::new("d", cfg("type = \"desktops\"\ndot = 0\nactive_width = 0\ngap = 0")).unwrap();
+        assert_eq!((m.dots.dot, m.dots.active_width, m.dots.gap), (1, 1, 0));
+        // Отрицательное и строка вместо числа — ошибка разбора файла, а не паника.
+        assert!(toml::from_str::<ModuleCfg>("interval = -1").is_err());
+        assert!(toml::from_str::<ModuleCfg>("interval = \"abc\"").is_err());
+        assert!(toml::from_str::<ModuleCfg>("interval = 99999999999").is_err());
+    }
 }

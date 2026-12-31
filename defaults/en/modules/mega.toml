@@ -1,0 +1,22 @@
+type = "mega"
+# MEGAcmd sync in WSL.
+# While transferring: a direction icon and the overall percentage: a cloud with a down arrow means download only,
+# up arrow means upload only, circular arrows mean both; a sync being checked without transfers: circular arrows;
+# a sync paused, disabled or failed: a red cloud; everything synced: the module is empty.
+# The state is written by a loop in WSL (~/.local/bin/topbar-mega-status.sh) to %LOCALAPPDATA%\topbar\mega.status:
+# every 3 s while transferring, otherwise every 30 s. The bar starts it itself through a hidden wsl.exe
+# and only reads the file. If mega-cmd-server is not running, the loop does not wake it.
+format = "{percent} %"
+interval = 3000   # ms; how often the bar reads the file
+# Click: a console window with syncs, current transfers and the total, refreshed every 2 s (~/.local/bin/topbar-mega-info.sh).
+# on_click = "wsl.exe --cd ~ -e sh .local/bin/topbar-mega-info.sh"   # default; "" for no click
+
+# Icons (names from lucide.dev/icons) and the error color. A commented-out line means the default.
+[icons]
+# sync = "refresh-cw"         # download and upload at once; a sync being checked without transfers
+# download = "cloud-download" # download only
+# upload = "cloud-upload"     # upload only
+# error = "cloud-alert"
+
+[colors]
+# error = "#FF453A"

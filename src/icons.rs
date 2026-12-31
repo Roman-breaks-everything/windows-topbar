@@ -77,7 +77,7 @@ pub fn resolve(value: &str) -> Result<String, String> {
     if value.is_empty() || value.chars().count() == 1 {
         return Ok(value.to_string());
     }
-    lucide(value).map(String::from).ok_or_else(|| format!("значка «{value}» нет в Lucide (имена — на lucide.dev/icons)"))
+    lucide(value).map(String::from).ok_or_else(|| trf!("значка «{value}» нет в Lucide (имена — на lucide.dev/icons)", "there is no \"{value}\" icon in Lucide (names are on lucide.dev/icons)"))
 }
 
 /// Символ по имени, которое точно есть во встроенном списке.

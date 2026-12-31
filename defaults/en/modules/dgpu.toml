@@ -1,0 +1,9 @@
+type = "gpu"
+adapter = "nvidia"         # nvidia, amd or intel
+# {load}: load, %; {temp}: temperature, °C (from the driver, only while the card is awake).
+format = "{load}\u202F%  {temp}\u202F°C"
+# While the discrete GPU sleeps, the bar leaves it alone and shows this text. Empty: the module is hidden.
+format_sleep = ""
+interval = 2000 # ms
+on_click = "taskmgr"
+icon = "gpu"  # discrete GPU; names: lucide.dev/icons, "" for no icon

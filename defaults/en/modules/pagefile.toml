@@ -1,0 +1,7 @@
+type = "pagefile"
+# Page file (all files together). Page file turned off: the module is hidden.
+# {percent}: used, %; {used} and {total}: used and size, GB
+format = "{percent}\u202F%"        # \u202F is a narrow no-break space before the unit
+interval = 2000 # ms
+on_click = "taskmgr"
+# icon = "file-memory"  # icon on the left: the bar's own, a file with a memory stick; or a name from lucide.dev/icons; "" for no icon

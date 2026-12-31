@@ -1,0 +1,8 @@
+type = "gpu"
+adapter = "amd"            # nvidia, amd or intel
+# {load}: load, % (the busiest engine, as in Task Manager); {temp}: temperature, °C.
+# Windows does not report a temperature for the Ryzen integrated GPU, {temp} will be "–".
+format = "{load}\u202F%"           # \u202F is a narrow no-break space before the unit
+interval = 5000 # ms; each poll of this card costs about 3 ms of CPU (the AMD driver collects statistics)
+on_click = "taskmgr"
+icon = "monitor"  # the integrated GPU drives the screen; names: lucide.dev/icons, "" for no icon

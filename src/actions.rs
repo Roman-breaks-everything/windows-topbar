@@ -39,7 +39,7 @@ pub fn run(hwnd: HWND, cmd: &str) -> Result<(), String> {
         ShellExecuteW(hwnd, verb.as_ptr(), f.as_ptr(), if args.is_empty() { null() } else { a.as_ptr() }, null(), SW_SHOWNORMAL)
     };
     // ShellExecute: значение больше 32 — успех.
-    if r as isize > 32 { Ok(()) } else { Err(format!("on_click «{cmd}»: не запустилось (код {})", r as isize)) }
+    if r as isize > 32 { Ok(()) } else { Err(trf!("on_click «{cmd}»: не запустилось (код {})", "on_click \"{cmd}\": failed to start (code {})", r as isize)) }
 }
 
 fn key(vk: VIRTUAL_KEY, up: bool, extended: bool) -> INPUT {
@@ -181,11 +181,16 @@ pub fn task_view() {
 // PowerGetEffectiveOverlayScheme / PowerSetActiveOverlayScheme из powrprof.dll — то же, что двигает ползунок.
 // Ползунок работает только при схеме «Сбалансированная».
 
-pub const MODES: [(&str, u128); 3] = [
-    ("Лучшее время работы", 0x961cc777_2547_4f9d_8174_7d86181b8a7a),
-    ("Высокая производительность", 0),
-    ("Максимальная производительность", 0xded574b5_45a0_4f42_8737_46345c09c238),
-];
+pub const MODES: [u128; 3] = [0x961cc777_2547_4f9d_8174_7d86181b8a7a, 0, 0xded574b5_45a0_4f42_8737_46345c09c238];
+
+/// Подпись режима из MODES в меню батареи — как у ползунка в трее.
+pub fn mode_title(i: usize) -> &'static str {
+    match i {
+        0 => tr!("Лучшее время работы", "Best battery life"),
+        1 => tr!("Высокая производительность", "Better performance"),
+        _ => tr!("Максимальная производительность", "Best performance"),
+    }
+}
 
 fn guid_to_u128(g: &GUID) -> u128 {
     (g.data1 as u128) << 96 | (g.data2 as u128) << 80 | (g.data3 as u128) << 64 | u64::from_be_bytes(g.data4) as u128
@@ -216,12 +221,12 @@ pub fn current_mode() -> Option<u128> {
 pub fn set_mode(mode: u128) -> Result<(), String> {
     type F = unsafe extern "system" fn(*const GUID) -> u32;
     unsafe {
-        let Some(p) = powrprof("PowerSetActiveOverlayScheme") else { return Err("режимы питания недоступны".into()) };
+        let Some(p) = powrprof("PowerSetActiveOverlayScheme") else { return Err(tr!("режимы питания недоступны", "power modes are unavailable").into()) };
         let f: F = std::mem::transmute(p);
         let g = GUID::from_u128(mode);
         match f(&g) {
             0 => Ok(()),
-            e => Err(format!("режим питания не переключился (код {e}); ползунок работает только при схеме «Сбалансированная»")),
+            e => Err(trf!("режим питания не переключился (код {e}); ползунок работает только при схеме «Сбалансированная»", "power mode did not switch (code {e}); the slider works only with the \"Balanced\" plan")),
         }
     }
 }

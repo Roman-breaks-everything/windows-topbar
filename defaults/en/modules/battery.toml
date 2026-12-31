@@ -1,0 +1,8 @@
+type = "battery"
+# Battery icon. Left click: power modes (like the slider in the tray), right click: menu.
+# {percent}: charge, %. Empty string: icon only.
+format = "{percent}\u202F%"        # \u202F is a narrow no-break space before the unit
+# Left of the icon: a bolt while charging, estimated time on battery.
+time_format = "{h}:{mm}"   # {h} hours, {m} minutes, {mm} minutes as two digits
+interval = 2000 # ms
+# on_click = "..."   # your own command instead of the power modes menu

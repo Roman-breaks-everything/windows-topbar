@@ -1,0 +1,47 @@
+# Main config of the topbar panel. Save the file and the bar rebuilds itself.
+# A module is added by name: name = file modules\<name>.toml.
+# Your own text color for a module: a color = "#RRGGBB" line in its file.
+# Click action: an on_click = "command" line in the module file.
+# Right-click a module for its menu. Right-click an empty spot for all modules by zone:
+# each has "Disable" (remove from [zones]) and "Configure module" (open its file).
+# Two modules of the same type: two files with different names and the same type.
+
+# Appearance. While a line is commented out, the bar copies the standard taskbar:
+# half of its height, the same color and transparency.
+# height = 24            # height, logical pixels
+# background = "#101010"
+# foreground = "#FFFFFF" # text color
+# opacity = 0.8          # background opacity, 0.0–1.0; only while Windows transparency effects are on
+# blur = true            # blur under the bar
+# backdrop = "acrylic"   # blur type: "acrylic" like the taskbar, "blur" plain, without noise
+
+# Font. Commented out: the Windows interface font (Segoe UI 9 pt).
+# font = "Segoe UI"
+# font_size = 9          # points
+# icon_size = 16         # icons, logical pixels (Microsoft: 16, 20 or 24)
+# icon_font = "lucide"   # icon font; not set: the built-in Lucide (lucide.dev)
+
+padding = 12           # margin from the screen edges, logical pixels (4 px grid)
+spacing = 16           # space between modules
+
+[zones]
+left = ["desktops", "weather"]
+center = ["clock"]
+right = ["mega", "bluetooth", "privacy", "cpu", "temp", "ram", "pagefile", "igpu", "dgpu", "power", "battery"]
+
+# Hot corners: push the pointer into a screen corner above the bar and hold it for delay ms.
+# Action: "task_view" opens Task View (like Win+Tab), "" turns the corner off,
+# anything else is a command, program or link, as in on_click.
+[hot_corners]
+enabled = true         # false turns all corners off (also in the right-click menu on an empty spot)
+top_left = "task_view"
+top_right = ""
+delay = 200            # ms to hold the pointer in the corner
+
+# Other monitors (also in the right-click menu on an empty spot → "other monitors").
+# "off": the bar on the main monitor only; "duplicate": the same bar on each monitor;
+# "extend": one bar across all screens: the left zone at the left edge, the right zone at the right edge
+#           of the rightmost screen, the center in the middle of the main one;
+# "empty": an empty bar on the other monitors that only reserves space at the top.
+[monitors]
+other = "off"

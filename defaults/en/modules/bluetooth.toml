@@ -1,0 +1,6 @@
+type = "bluetooth"
+# An icon while at least one Bluetooth device is connected: headphones, mouse, keyboard (Bluetooth LE too).
+# Nothing connected: the module is empty.
+interval = 5000   # ms; how often to check connections
+# icon = "bluetooth"                     # icon (a name from lucide.dev/icons)
+# on_click = "ms-settings:bluetooth"     # default: Bluetooth settings; "" for no click

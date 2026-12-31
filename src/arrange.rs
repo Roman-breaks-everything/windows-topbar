@@ -21,7 +21,9 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-const TITLES: [&str; 4] = ["Слева", "В центре", "Справа", "Отключённые"];
+fn titles() -> [&'static str; 4] {
+    [tr!("Слева", "Left"), tr!("В центре", "Center"), tr!("Справа", "Right"), tr!("Отключённые", "Disabled")]
+}
 // Размеры в логических пикселях (сетка 4).
 const PAD: i32 = 16;
 const COL_W: i32 = 168;
@@ -96,7 +98,7 @@ pub unsafe fn open(owner: HWND) {
             ..zeroed()
         };
         RegisterClassW(&wc); // повторная регистрация вернёт ошибку — не страшно
-        let title = wide("Расстановка модулей");
+        let title = wide(tr!("Расстановка модулей", "Arrange modules"));
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
         let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 0, 0, 100, 100, owner, null_mut(), hinst, null());
         if hwnd.is_null() {
@@ -267,7 +269,7 @@ unsafe fn paint(hwnd: HWND) {
                 SetTextColor(mem, dim);
                 let x = scale(PAD + c as i32 * (COL_W + COL_GAP), dpi);
                 let mut hr = RECT { left: x + scale(4, dpi), top: scale(PAD, dpi), right: x + scale(COL_W, dpi), bottom: scale(PAD + HEAD_H - 8, dpi) };
-                let t = wide(TITLES[c]);
+                let t = wide(titles()[c]);
                 DrawTextW(mem, t.as_ptr(), -1, &mut hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 SelectObject(mem, font);
                 // Плашки модулей; перетаскиваемая рисуется пустой рамкой на старом месте.
@@ -314,7 +316,7 @@ unsafe fn paint(hwnd: HWND) {
             // Подсказка или ошибка записи внизу.
             let (hint, color) = match &st.error {
                 Some(e) => (e.clone(), rgb(0xFF, 0x60, 0x60)),
-                None => ("Перетащи модуль мышью. Порядок сохраняется сразу. Esc — закрыть.".to_string(), dim),
+                None => (tr!("Перетащи модуль мышью. Порядок сохраняется сразу. Esc — закрыть.", "Drag a module with the mouse. The order is saved right away. Esc closes the window.").to_string(), dim),
             };
             SetTextColor(mem, color);
             let mut hr = RECT { left: scale(PAD, dpi), top: h - scale(HINT_H, dpi), right: w - scale(PAD, dpi), bottom: h - scale(PAD / 2, dpi) };

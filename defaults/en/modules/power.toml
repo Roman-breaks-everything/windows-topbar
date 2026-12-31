@@ -1,0 +1,8 @@
+type = "power"
+# {watts}: power in watts
+format_discharging = "{watts}\u202FW"  # on battery: power draw of the whole laptop
+format_charging = "+{watts}\u202FW" # charging: charging power
+format_ac = ""                       # plugged in, battery full; empty: the module is hidden (bolt at the battery)
+interval = 2000 # ms
+on_click = "ms-settings:batterysaver"
+# icon = "zap"  # icon on the left: a name from lucide.dev/icons; "" for no icon

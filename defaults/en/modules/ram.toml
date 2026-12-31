@@ -1,0 +1,6 @@
+type = "ram"
+# {percent}: used RAM, %
+format = "{percent}\u202F%"        # \u202F is a narrow no-break space before the unit
+interval = 2000 # ms
+on_click = "taskmgr"
+# icon = "memory-stick"  # icon on the left: a name from lucide.dev/icons; "" for no icon

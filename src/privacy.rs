@@ -13,12 +13,21 @@ use windows_sys::Win32::System::Time::FileTimeToSystemTime;
 
 pub const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
-/// (ключ в реестре, имя в конфиге, подпись в меню, значок Lucide, цвет COLORREF)
-pub const CAPS: &[(&str, &str, &str, &str, u32)] = &[
-    ("microphone", "microphone", "Микрофон", "mic", 0x0000_95FF), // #FF9500 оранжевый
-    ("webcam", "camera", "Камера", "webcam", 0x0059_C734),        // #34C759 зелёный
-    ("location", "location", "Геопозиция", "map-pin", 0x00FF_840A), // #0A84FF синий
+/// (ключ в реестре, имя в конфиге, значок Lucide, цвет COLORREF); подпись в меню — label().
+pub const CAPS: &[(&str, &str, &str, u32)] = &[
+    ("microphone", "microphone", "mic", 0x0000_95FF), // #FF9500 оранжевый
+    ("webcam", "camera", "webcam", 0x0059_C734),      // #34C759 зелёный
+    ("location", "location", "map-pin", 0x00FF_840A), // #0A84FF синий
 ];
+
+/// Подпись устройства в меню по ключу в реестре.
+pub fn label(key: &str) -> &'static str {
+    match key {
+        "microphone" => tr!("Микрофон", "Microphone"),
+        "webcam" => tr!("Камера", "Camera"),
+        _ => tr!("Геопозиция", "Location"),
+    }
+}
 
 pub struct Usage {
     pub app: String,
@@ -135,7 +144,7 @@ fn app_name(key: &str) -> String {
 /// «сейчас», «13:50» (сегодня), «28.11 01:49» (этот год) или «15.03.24».
 pub fn when(u: &Usage) -> String {
     if u.active() {
-        return "сейчас".into();
+        return tr!("сейчас", "now").into();
     }
     let t = u.stop.max(u.start);
     unsafe {

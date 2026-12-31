@@ -2,20 +2,16 @@
 
 [Русская версия](README.ru.md)
 
-![The bar across the whole screen width](docs/screenshot-bar.png)
-
-![Modules on the right, close-up](docs/screenshot-modules.png)
-
-![The bar changes color together with the taskbar when the Windows theme and accent color change](docs/topbar-theme.gif)
-
 A lightweight status bar at the top of the screen, in the spirit of Linux panels such as Waybar
 and KDE Plasma: virtual desktops, weather, clock and system monitor in one line. Windows don't
 slide under it: the bar reserves its space the same way the standard taskbar does.
 
+![The bar across the whole screen width](docs/screenshot-bar.png)
+
+![Modules on the right, close-up](docs/screenshot-modules.png)
+
 Written in Rust on top of Win32, no frameworks: one exe of about 2 MB, about 9 MB of memory,
 about 0.2% of one CPU core.
-
-The menus and the comments in the config files are in Russian for now.
 
 ## Features
 
@@ -23,8 +19,9 @@ The menus and the comments in the config files are in Russian for now.
   for a desktop with windows, a ring for an empty one. Click a dot to switch to that desktop,
   click the current one to open Task View (same as Win+Tab).
 - **Clock.** Click it to open the Windows calendar right below.
-- **Weather** from open-meteo.com, no API key, with an icon for the conditions. Click it to open
-  the forecast on Yandex Weather.
+- **Weather** from open-meteo.com, no API key, with an icon for the conditions. Right-click it for
+  "Weather settings…": a city with suggestions as you type, °C or °F, and the forecast site to open on click
+  (weather.com, AccuWeather, Windy, yr.no, Yandex Weather).
 - **System monitor:** CPU load, temperature, RAM, page file (how much is used; hidden when the page
   file is off), integrated and discrete GPU load (a sleeping discrete GPU is not woken up), power
   draw in watts, battery level and time left.
@@ -37,6 +34,8 @@ The menus and the comments in the config files are in Russian for now.
   screens, or an empty strip that only reserves the space.
 - **Looks like the taskbar:** transparency and blur, the Windows interface font,
   [Lucide](https://lucide.dev) icons.
+
+![The bar changes color together with the taskbar when the Windows theme and accent color change](docs/topbar-theme.gif)
 
 ## Installation
 

@@ -5,11 +5,26 @@
 // Левый клик по модулю — его on_click. Правый клик — меню: настройки модуля, выход.
 #![windows_subsystem = "windows"]
 
+/// Надпись на языке интерфейса: tr!("русский", "english").
+macro_rules! tr {
+    ($ru:literal, $en:literal) => {
+        if crate::i18n::ru() { $ru } else { $en }
+    };
+}
+
+/// То же с подстановками, как format!: trf!("ещё {n}", "{n} more").
+macro_rules! trf {
+    ($ru:literal, $en:literal $(, $a:expr)* $(,)?) => {
+        if crate::i18n::ru() { format!($ru $(, $a)*) } else { format!($en $(, $a)*) }
+    };
+}
+
 mod actions;
 mod arrange;
 mod bt;
 mod config;
 mod gpu;
+mod i18n;
 mod icons;
 mod mega;
 mod modules;
@@ -20,6 +35,7 @@ mod theme;
 mod vdesk;
 mod watch;
 mod weather;
+mod weather_ui;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -384,7 +400,7 @@ unsafe fn hot_corner_fire(hwnd: HWND) {
         "task_view" => actions::task_view(),
         cmd => {
             if let Err(e) = actions::run(hwnd, cmd) {
-                with_app(|a| a.flash = Some(format!("горячий угол: {e}")));
+                with_app(|a| a.flash = Some(trf!("горячий угол: {e}", "hot corner: {e}")));
                 unsafe {
                     SetTimer(hwnd, FLASH_TIMER, FLASH_MS, None);
                     invalidate_all();
@@ -493,10 +509,8 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 fn load_app() -> App {
     config::ensure_defaults();
     let mut errors = Vec::new();
-    let bar = config::load_bar().unwrap_or_else(|e| {
-        errors.push(e);
-        Bar::default()
-    });
+    let (bar, err) = config::load_bar_lenient();
+    errors.extend(err);
     let taskbar = theme::taskbar();
     let look = make_look(&bar, &taskbar, &mut errors);
 
@@ -852,7 +866,7 @@ impl Painter {
             // GDI молча подменяет неизвестный шрифт — проверяем наличие через GDI+.
             let mut family = null_mut();
             let face = if gp::GdipCreateFontFamilyFromName(wide(face).as_ptr(), null_mut(), &mut family) != 0 {
-                errors.push(format!("шрифт «{face}» не найден"));
+                errors.push(trf!("шрифт «{face}» не найден", "font \"{face}\" not found"));
                 "Segoe UI"
             } else {
                 gp::GdipDeleteFontFamily(family);
@@ -1304,7 +1318,7 @@ unsafe fn paint(hwnd: HWND) {
             let mut errors: Vec<&String> = app.flash.iter().chain(&app.errors).chain(&font_errors).collect();
             if !errors.is_empty() {
                 let first = errors.remove(0);
-                let more = if errors.is_empty() { String::new() } else { format!(" (+{} ещё)", errors.len()) };
+                let more = if errors.is_empty() { String::new() } else { trf!(" (+{} ещё)", " (+{} more)", errors.len()) };
                 zones[0].insert(0, Item::Text { module: None, icon: None, igap: 0, text:format!("⚠ {first}{more}").encode_utf16().collect(), color: ERROR_COLOR });
             }
 
@@ -1314,6 +1328,50 @@ unsafe fn paint(hwnd: HWND) {
             }
             if layout == Layout::Empty {
                 zones = Default::default();
+            }
+            // Сообщение об ошибке бывает длинным: левая зона не заходит на центральную (без центра — на правую),
+            // лишнее у сообщения обрезается многоточием.
+            let zone_total = |items: &[Item]| -> i32 {
+                let ws: i32 = items
+                    .iter()
+                    .map(|it| {
+                        let nw = it.width(&p);
+                        match it.slot_module() {
+                            Some(_) => nw.max(it.width_as(&p, true)),
+                            None => nw,
+                        }
+                    })
+                    .sum();
+                ws + gap * (items.len().max(1) as i32 - 1)
+            };
+            if let Some(Item::Text { module: None, text, .. }) = zones[0].first() {
+                let text = text.clone();
+                let next = if !zones[1].is_empty() {
+                    ax_center - zone_total(&zones[1]) / 2
+                } else if !zones[2].is_empty() {
+                    ax_right - pad - zone_total(&zones[2])
+                } else {
+                    ax_right - pad
+                };
+                let limit = next - gap - (ax_left + pad);
+                let total = zone_total(&zones[0]);
+                if total > limit {
+                    let own = p.measure_in(FONT_TEXT, &text).0.ceil() as i32;
+                    let room = own - (total - limit);
+                    let mut t = text;
+                    let fits = |t: &[u16]| {
+                        let mut s = t.to_vec();
+                        s.push('…' as u16);
+                        p.measure_in(FONT_TEXT, &s).0.ceil() as i32 <= room
+                    };
+                    while t.len() > 2 && !fits(&t) {
+                        t.pop();
+                    }
+                    t.push('…' as u16);
+                    if let Some(Item::Text { text, .. }) = zones[0].first_mut() {
+                        *text = t;
+                    }
+                }
             }
             for (z, items) in zones.iter().enumerate() {
                 // Текстовые модули держат место по шаблону (цифры как «0», не меньше двух): «5 %» -> «15 %»
@@ -1466,10 +1524,15 @@ unsafe fn on_click(hwnd: HWND, x: i32) {
         /// Центр модуля часов по x — сюда ставим календарь.
         Calendar(i32),
         PrivacyMenu(Vec<modules::PrivacyCap>, usize),
+        /// Погода без места: вместо ссылки с пустыми {lat}/{lon} — окно настроек.
+        WeatherSettings(String),
     }
     let act = with_app(|app| {
         let h = hit_at(app, hwnd, x)?;
         let m = &app.modules[h.module];
+        if m.is_weather() && m.on_click.as_deref().is_some_and(|c| c.contains("{lat}") || c.contains("{lon}")) {
+            return Some(Act::WeatherSettings(m.name.clone()));
+        }
         if let Some(cmd) = &m.on_click {
             return Some(Act::Run(cmd.clone()));
         }
@@ -1492,6 +1555,7 @@ unsafe fn on_click(hwnd: HWND, x: i32) {
     })
     .flatten();
     match act {
+        Some(Act::WeatherSettings(name)) => unsafe { weather_ui::open(hwnd, &name) },
         Some(Act::Run(cmd)) => {
             if let Err(e) = actions::run(hwnd, &cmd) {
                 unsafe { flash(hwnd, e) };
@@ -1534,6 +1598,8 @@ const CMD_OFF_SETUP: usize = 6000;
 
 const CMD_EXIT: usize = 1;
 const CMD_MODULE_SETTINGS: usize = 2;
+/// Окно «Настройки погоды» для модуля погоды под курсором.
+const CMD_WEATHER_SETTINGS: usize = 10;
 const CMD_POWER_OPTIONS: usize = 3;
 const CMD_MOBILITY: usize = 4;
 const CMD_BATTERY_SETTINGS: usize = 5;
@@ -1588,19 +1654,19 @@ unsafe fn show_menu(hwnd: HWND, entries: &[MenuEntry]) -> usize {
 fn battery_status_line() -> String {
     let b = sensors::battery_info();
     if !b.present {
-        return "Батарея не найдена".into();
+        return tr!("Батарея не найдена", "Battery not found").into();
     }
     let p = b.percent.map_or("–".to_string(), |p| format!("{p}%"));
     let state = if b.charging {
-        "заряжается".to_string()
+        tr!("заряжается", "charging").to_string()
     } else if b.ac {
-        "от сети".to_string()
+        tr!("от сети", "plugged in").to_string()
     } else if let Some(s) = b.seconds_left {
-        format!("осталось {} ч {:02} мин", s / 3600, s % 3600 / 60)
+        trf!("осталось {} ч {:02} мин", "{} h {:02} min left", s / 3600, s % 3600 / 60)
     } else {
-        "от батареи".to_string()
+        tr!("от батареи", "on battery").to_string()
     };
-    let saver = if b.saver { ", экономия заряда" } else { "" };
+    let saver = if b.saver { tr!(", экономия заряда", ", battery saver") } else { "" };
     format!("{p} — {state}{saver}")
 }
 
@@ -1614,7 +1680,7 @@ unsafe fn privacy_menu(hwnd: HWND, caps: &[modules::PrivacyCap], recent: usize) 
         entries.push(MenuEntry::Header(c.label.to_string()));
         let list = privacy::usages(c.key);
         if list.is_empty() {
-            entries.push(MenuEntry::Header("    никто не пользовался".into()));
+            entries.push(MenuEntry::Header(tr!("    никто не пользовался", "    not used").into()));
         }
         for u in list.iter().take(recent) {
             let mark = if u.active() { "● " } else { "" };
@@ -1622,7 +1688,7 @@ unsafe fn privacy_menu(hwnd: HWND, caps: &[modules::PrivacyCap], recent: usize) 
         }
     }
     entries.push(MenuEntry::Separator);
-    entries.push(MenuEntry::Item(CMD_PRIVACY_SETTINGS, "Параметры конфиденциальности".into()));
+    entries.push(MenuEntry::Item(CMD_PRIVACY_SETTINGS, tr!("Параметры конфиденциальности", "Privacy settings").into()));
     if unsafe { show_menu(hwnd, &entries) } == CMD_PRIVACY_SETTINGS {
         if let Err(e) = actions::run(hwnd, "ms-settings:privacy-microphone") {
             unsafe { flash(hwnd, e) };
@@ -1636,18 +1702,18 @@ unsafe fn battery_menu(hwnd: HWND) {
     let mut entries = vec![MenuEntry::Header(battery_status_line()), MenuEntry::Separator];
     match current {
         Some(cur) => {
-            for (i, (name, guid)) in actions::MODES.iter().enumerate() {
-                entries.push(MenuEntry::Radio(CMD_MODE_BASE + i, name.to_string(), *guid == cur));
+            for (i, guid) in actions::MODES.iter().enumerate() {
+                entries.push(MenuEntry::Radio(CMD_MODE_BASE + i, actions::mode_title(i).to_string(), *guid == cur));
             }
         }
-        None => entries.push(MenuEntry::Header("Режимы питания недоступны".into())),
+        None => entries.push(MenuEntry::Header(tr!("Режимы питания недоступны", "Power modes are unavailable").into())),
     }
     entries.push(MenuEntry::Separator);
-    entries.push(MenuEntry::Item(CMD_BATTERY_SETTINGS, "Параметры батареи".into()));
+    entries.push(MenuEntry::Item(CMD_BATTERY_SETTINGS, tr!("Параметры батареи", "Battery settings").into()));
     let cmd = unsafe { show_menu(hwnd, &entries) };
     let r = match cmd {
         CMD_BATTERY_SETTINGS => actions::run(hwnd, "ms-settings:batterysaver"),
-        c if (CMD_MODE_BASE..CMD_MODE_BASE + actions::MODES.len()).contains(&c) => actions::set_mode(actions::MODES[c - CMD_MODE_BASE].1),
+        c if (CMD_MODE_BASE..CMD_MODE_BASE + actions::MODES.len()).contains(&c) => actions::set_mode(actions::MODES[c - CMD_MODE_BASE]),
         _ => Ok(()),
     };
     if let Err(e) = r {
@@ -1658,20 +1724,20 @@ unsafe fn battery_menu(hwnd: HWND) {
 /// Правый клик: настройки модуля под курсором (и пункты батареи из трея), выход.
 /// Правый клик по пустому месту: модули по зонам, у каждого «Отключить» и «Настроить модуль».
 unsafe fn modules_menu(hwnd: HWND) {
-    const ZONES: [(&str, &str); 3] = [("left", "Слева"), ("center", "В центре"), ("right", "Справа")];
+    let zones: [(&str, &str); 3] = [("left", tr!("Слева", "Left")), ("center", tr!("В центре", "Center")), ("right", tr!("Справа", "Right"))];
     // (индекс модуля, имя, ключ зоны) — по порядку зон и модулей в них.
     let list = with_app(|a| {
         let mut v = Vec::new();
         for (z, idx) in a.zones.iter().enumerate() {
             for &i in idx {
-                v.push((i, a.modules[i].name.clone(), ZONES[z].0));
+                v.push((i, a.modules[i].name.clone(), zones[z].0));
             }
         }
         v
     })
     .unwrap_or_default();
     let mut entries = Vec::new();
-    for (z, (key, title)) in ZONES.iter().enumerate() {
+    for (z, (key, title)) in zones.iter().enumerate() {
         if z > 0 {
             entries.push(MenuEntry::Separator);
         }
@@ -1681,32 +1747,32 @@ unsafe fn modules_menu(hwnd: HWND) {
             any = true;
             entries.push(MenuEntry::Sub(
                 name.clone(),
-                vec![MenuEntry::Item(CMD_DISABLE_BASE + i, "Отключить".into()), MenuEntry::Item(CMD_SETUP_BASE + i, "Настроить модуль".into())],
+                vec![MenuEntry::Item(CMD_DISABLE_BASE + i, tr!("Отключить", "Disable").into()), MenuEntry::Item(CMD_SETUP_BASE + i, tr!("Настроить модуль", "Configure module").into())],
             ));
         }
         if !any {
-            entries.push(MenuEntry::Header("  пусто".into()));
+            entries.push(MenuEntry::Header(tr!("  пусто", "  empty").into()));
         }
     }
     // Отключённые: файл модуля есть, в зонах его нет. Один раскрывающийся пункт, чтобы меню не росло.
     let off = with_app(|a| config::disabled_modules(&a.bar)).unwrap_or_default();
     entries.push(MenuEntry::Separator);
     if off.is_empty() {
-        entries.push(MenuEntry::Header("Отключённых нет".into()));
+        entries.push(MenuEntry::Header(tr!("Отключённых нет", "No disabled modules").into()));
     } else {
         entries.push(MenuEntry::Sub(
-            format!("Отключённые ({})", off.len()),
+            trf!("Отключённые ({})", "Disabled ({})", off.len()),
             off.iter()
                 .enumerate()
                 .map(|(i, name)| {
                     MenuEntry::Sub(
                         name.clone(),
                         vec![
-                            MenuEntry::Item(CMD_ON_LEFT + i, "Включить слева".into()),
-                            MenuEntry::Item(CMD_ON_CENTER + i, "Включить в центре".into()),
-                            MenuEntry::Item(CMD_ON_RIGHT + i, "Включить справа".into()),
+                            MenuEntry::Item(CMD_ON_LEFT + i, tr!("Включить слева", "Enable on the left").into()),
+                            MenuEntry::Item(CMD_ON_CENTER + i, tr!("Включить в центре", "Enable in the center").into()),
+                            MenuEntry::Item(CMD_ON_RIGHT + i, tr!("Включить справа", "Enable on the right").into()),
                             MenuEntry::Separator,
-                            MenuEntry::Item(CMD_OFF_SETUP + i, "Настроить модуль".into()),
+                            MenuEntry::Item(CMD_OFF_SETUP + i, tr!("Настроить модуль", "Configure module").into()),
                         ],
                     )
                 })
@@ -1716,24 +1782,24 @@ unsafe fn modules_menu(hwnd: HWND) {
     // Настройки самой панели, не модули: живут в config.toml.
     let hot_on = with_app(|a| a.bar.hot_corners.enabled).unwrap_or(true);
     entries.push(MenuEntry::Separator);
-    entries.push(MenuEntry::Header("Панель".into()));
+    entries.push(MenuEntry::Header(tr!("Панель", "Bar").into()));
     entries.push(MenuEntry::Sub(
-        "горячие углы".into(),
+        tr!("горячие углы", "hot corners").into(),
         vec![
-            MenuEntry::Item(CMD_HOT_TOGGLE, if hot_on { "Отключить" } else { "Включить" }.into()),
-            MenuEntry::Item(CMD_HOT_SETUP, "Настроить".into()),
+            MenuEntry::Item(CMD_HOT_TOGGLE, if hot_on { tr!("Отключить", "Disable") } else { tr!("Включить", "Enable") }.into()),
+            MenuEntry::Item(CMD_HOT_SETUP, tr!("Настроить", "Configure").into()),
         ],
     ));
     let mon_mode = with_app(|a| a.bar.monitors.other.clone()).unwrap_or_default();
     let n_mon = monitors().len();
-    let mut mon_items = vec![MenuEntry::Header(if n_mon > 1 { format!("Мониторов подключено: {n_mon}") } else { "Подключён один монитор".into() })];
+    let mut mon_items = vec![MenuEntry::Header(if n_mon > 1 { trf!("Мониторов подключено: {n_mon}", "Monitors connected: {n_mon}") } else { tr!("Подключён один монитор", "One monitor connected").into() })];
     mon_items.extend(
-        config::MONITOR_MODES.iter().enumerate().map(|(i, (key, title))| MenuEntry::Radio(CMD_MON_BASE + i, title.to_string(), *key == mon_mode)),
+        config::MONITOR_MODES.iter().enumerate().map(|(i, key)| MenuEntry::Radio(CMD_MON_BASE + i, config::monitor_mode_title(i).to_string(), *key == mon_mode)),
     );
-    entries.push(MenuEntry::Sub("другие мониторы".into(), mon_items));
-    entries.push(MenuEntry::Item(CMD_ARRANGE, "Расставить модули…".into()));
+    entries.push(MenuEntry::Sub(tr!("другие мониторы", "other monitors").into(), mon_items));
+    entries.push(MenuEntry::Item(CMD_ARRANGE, tr!("Расставить модули…", "Arrange modules…").into()));
     entries.push(MenuEntry::Separator);
-    entries.push(MenuEntry::Item(CMD_EXIT, "Выход".into()));
+    entries.push(MenuEntry::Item(CMD_EXIT, tr!("Выход", "Exit").into()));
     let cmd = unsafe { show_menu(hwnd, &entries) };
     let find = |base: usize| list.iter().find(|m| cmd >= base && cmd - base == m.0 && cmd < base + 1000);
     let r = if cmd == CMD_EXIT {
@@ -1741,7 +1807,7 @@ unsafe fn modules_menu(hwnd: HWND) {
         Ok(())
     } else if (CMD_MON_BASE..CMD_MON_BASE + config::MONITOR_MODES.len()).contains(&cmd) {
         // Конфиг перечитается сам, окна на мониторах перестроит sync_bars.
-        config::set_key("monitors", "other", &format!("\"{}\"", config::MONITOR_MODES[cmd - CMD_MON_BASE].0))
+        config::set_key("monitors", "other", &format!("\"{}\"", config::MONITOR_MODES[cmd - CMD_MON_BASE]))
     } else if cmd == CMD_HOT_TOGGLE {
         // Конфиг перечитается сам по уведомлению об изменении файла.
         config::set_key("hot_corners", "enabled", if hot_on { "false" } else { "true" })
@@ -1773,24 +1839,32 @@ unsafe fn modules_menu(hwnd: HWND) {
 }
 
 unsafe fn context_menu(hwnd: HWND, x: i32) {
-    let target = with_app(|a| module_at(a, hwnd, x).map(|i| (a.modules[i].name.clone(), a.modules[i].is_battery()))).flatten();
+    let target = with_app(|a| module_at(a, hwnd, x).map(|i| (a.modules[i].name.clone(), a.modules[i].is_battery(), a.modules[i].is_weather()))).flatten();
     if target.is_none() {
         return unsafe { modules_menu(hwnd) };
     }
     let mut entries = Vec::new();
-    if let Some((name, battery)) = &target {
-        entries.push(MenuEntry::Item(CMD_MODULE_SETTINGS, format!("Настройки модуля «{name}»")));
+    if let Some((name, battery, weather)) = &target {
+        if *weather {
+            entries.push(MenuEntry::Item(CMD_WEATHER_SETTINGS, tr!("Настройки погоды…", "Weather settings…").into()));
+        }
+        entries.push(MenuEntry::Item(CMD_MODULE_SETTINGS, trf!("Настройки модуля «{name}»", "Module settings: {name}")));
         if *battery {
-            entries.push(MenuEntry::Item(CMD_POWER_OPTIONS, "Электропитание".into()));
-            entries.push(MenuEntry::Item(CMD_MOBILITY, "Центр мобильности Windows".into()));
+            entries.push(MenuEntry::Item(CMD_POWER_OPTIONS, tr!("Электропитание", "Power Options").into()));
+            entries.push(MenuEntry::Item(CMD_MOBILITY, tr!("Центр мобильности Windows", "Windows Mobility Center").into()));
         }
         entries.push(MenuEntry::Separator);
     }
-    entries.push(MenuEntry::Item(CMD_EXIT, "Выход".into()));
+    entries.push(MenuEntry::Item(CMD_EXIT, tr!("Выход", "Exit").into()));
     let cmd = unsafe { show_menu(hwnd, &entries) };
     let r = match cmd {
         CMD_EXIT => {
             unsafe { DestroyWindow(MAIN.get()) };
+            Ok(())
+        }
+        CMD_WEATHER_SETTINGS => {
+            let name = target.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+            unsafe { weather_ui::open(hwnd, &name) };
             Ok(())
         }
         CMD_MODULE_SETTINGS => {
@@ -2034,6 +2108,12 @@ fn main() {
                 stats::posted(msg.message);
                 if msg.message == WM_QUIT {
                     return;
+                }
+                // Окно настроек погоды: Tab, Enter и Esc между его полями.
+                if let Some(dlg) = weather_ui::hwnd() {
+                    if IsDialogMessageW(dlg, &msg) != 0 {
+                        continue;
+                    }
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);

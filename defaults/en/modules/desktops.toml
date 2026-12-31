@@ -1,0 +1,10 @@
+type = "desktops"
+# Virtual desktops: inactive ones are dots, the current one is an oval.
+# Click a dot to switch to that desktop, click the oval for Task View (Win+Tab).
+style = "outline"            # outline: rings in the icon stroke and a filled oval; ring: all outlined; filled: all filled
+dot = 10                     # dot diameter, logical pixels
+active_width = 24            # length of the current desktop's oval
+gap = 8                      # space between dots
+color = "accent"             # current desktop: "accent" is the Windows accent color (follows it) or "#RRGGBB"
+inactive_color = "#A0A4A8"   # other desktops
+interval = 200 # ms; fallback polling, only until a second desktop has ever been created in Windows, then it follows notifications

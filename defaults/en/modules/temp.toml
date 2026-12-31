@@ -1,0 +1,6 @@
+type = "temp"
+# {temp}: temperature of the laptop's ACPI zone, °C (not a sensor inside the CPU core)
+format = "{temp}\u202F°C"          # \u202F is a narrow no-break space before the unit
+interval = 2000 # ms
+on_click = "taskmgr"
+# icon = "thermometer"  # icon on the left: a name from lucide.dev/icons; "" for no icon

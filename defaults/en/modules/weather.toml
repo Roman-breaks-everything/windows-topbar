@@ -1,0 +1,30 @@
+type = "weather"
+# Weather from open-meteo.com (no key or sign-up).
+# City, units and the click site are easier to pick in a window: right-click the weather → "Weather settings…".
+# Place: a city (its coordinates are looked up), or latitude and longitude in degrees (they win over the city).
+# Until a place is set, the bar asks for it instead of showing the weather.
+# city = "London"
+# latitude = 51.51
+# longitude = -0.13
+# units = "celsius"  # celsius for °C, fahrenheit for °F
+# {temp}: air temperature; {unit}: "°C" or "°F". The icon on the left follows the weather.
+format = "{temp}\u202F°C"          # \u202F is a narrow no-break space before the unit; with units = "fahrenheit" "°C" becomes "°F"
+refresh = 15     # how often to ask the service, minutes
+interval = 5000  # ms, how often the bar checks whether the answer has arrived
+# icon = "cloud" # a fixed icon instead of the weather one; "" for no icon
+# Click: the forecast on the chosen site for the place's coordinates.
+# site = "weather_com"    # weather_com — weather.com, accuweather, windy, yr — yr.no, yandex — Yandex Weather
+# on_click = "https://…?lat={lat}&lon={lon}"   # your own link instead of the site; {lat} and {lon} are filled in; "" for no click
+
+# Icons by weather kind: names from lucide.dev/icons (or a single character). Empty string: no icon.
+# Night (clear_night, partly_night) is between sunset and sunrise.
+[icons]
+clear = "sun"                 # clear
+clear_night = "moon"          # clear at night
+partly = "cloud-sun"          # partly cloudy
+partly_night = "cloud-moon"   # partly cloudy at night
+overcast = "cloud"            # overcast
+fog = "fog-lines"             # fog (the bar's own icon: three staggered lines)
+rain = "cloud-rain"           # rain, drizzle, showers
+snow = "snowflake"            # snow
+thunder = "cloud-lightning"   # thunderstorm

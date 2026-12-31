@@ -1,0 +1,6 @@
+type = "cpu"
+# {usage}: CPU load, %
+format = "{usage}\u202F%"          # \u202F is a narrow no-break space before the unit
+interval = 1000 # ms
+on_click = "taskmgr"                  # left click: a command, program or link
+# icon = "cpu"  # icon on the left: a name from lucide.dev/icons; "" for no icon

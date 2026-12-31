@@ -1,0 +1,6 @@
+type = "clock"
+# %H hours, %M minutes, %S seconds, %d day, %m month, %Y year, %a weekday (Mon)
+format = "%d.%m, %a %H:%M"
+interval = 1000 # ms
+# Click: the calendar, as with the system clock. Your own command instead:
+# on_click = "outlookcal:"

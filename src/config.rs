@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+/// Файлы по умолчанию: русские — для русского интерфейса Windows, английские — для остальных.
 const DEFAULTS: &[(&str, &str)] = &[
     ("config.toml", include_str!("../defaults/config.toml")),
     ("modules/clock.toml", include_str!("../defaults/modules/clock.toml")),
@@ -22,6 +23,23 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("modules/privacy.toml", include_str!("../defaults/modules/privacy.toml")),
     ("modules/mega.toml", include_str!("../defaults/modules/mega.toml")),
     ("modules/bluetooth.toml", include_str!("../defaults/modules/bluetooth.toml")),
+];
+const DEFAULTS_EN: &[(&str, &str)] = &[
+    ("config.toml", include_str!("../defaults/en/config.toml")),
+    ("modules/clock.toml", include_str!("../defaults/en/modules/clock.toml")),
+    ("modules/cpu.toml", include_str!("../defaults/en/modules/cpu.toml")),
+    ("modules/temp.toml", include_str!("../defaults/en/modules/temp.toml")),
+    ("modules/ram.toml", include_str!("../defaults/en/modules/ram.toml")),
+    ("modules/pagefile.toml", include_str!("../defaults/en/modules/pagefile.toml")),
+    ("modules/power.toml", include_str!("../defaults/en/modules/power.toml")),
+    ("modules/desktops.toml", include_str!("../defaults/en/modules/desktops.toml")),
+    ("modules/battery.toml", include_str!("../defaults/en/modules/battery.toml")),
+    ("modules/igpu.toml", include_str!("../defaults/en/modules/igpu.toml")),
+    ("modules/dgpu.toml", include_str!("../defaults/en/modules/dgpu.toml")),
+    ("modules/weather.toml", include_str!("../defaults/en/modules/weather.toml")),
+    ("modules/privacy.toml", include_str!("../defaults/en/modules/privacy.toml")),
+    ("modules/mega.toml", include_str!("../defaults/en/modules/mega.toml")),
+    ("modules/bluetooth.toml", include_str!("../defaults/en/modules/bluetooth.toml")),
 ];
 
 #[derive(Deserialize, Default)]
@@ -77,12 +95,17 @@ impl Default for Monitors {
 }
 
 /// Режимы для остальных мониторов: значение в конфиге и подпись в меню.
-pub const MONITOR_MODES: [(&str, &str); 4] = [
-    ("off", "Только на основном"),
-    ("duplicate", "Продублировать"),
-    ("extend", "Растянуть на все экраны"),
-    ("empty", "Пустая панель (держит место)"),
-];
+pub const MONITOR_MODES: [&str; 4] = ["off", "duplicate", "extend", "empty"];
+
+/// Подпись режима из MONITOR_MODES в меню.
+pub fn monitor_mode_title(i: usize) -> &'static str {
+    match i {
+        0 => tr!("Только на основном", "Main monitor only"),
+        1 => tr!("Продублировать", "Duplicate"),
+        2 => tr!("Растянуть на все экраны", "Span all screens"),
+        _ => tr!("Пустая панель (держит место)", "Empty bar (reserves space)"),
+    }
+}
 
 /// Горячие углы: курсор упёрся в угол экрана над панелью и простоял delay мс — действие.
 /// Действие: "task_view" (представление задач, Win+Tab), "" — выключено, иначе команда как в on_click.
@@ -202,6 +225,12 @@ pub struct ModuleCfg {
     // weather: координаты и как часто обновлять, минуты
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
+    /// weather: город — если координат нет, они находятся по нему (геокодер Open-Meteo).
+    pub city: Option<String>,
+    /// weather: "celsius" или "fahrenheit".
+    pub units: Option<String>,
+    /// weather: сайт прогноза по клику — ключ из weather::SITES.
+    pub site: Option<String>,
     pub refresh: Option<u32>,
     /// weather: значки по видам погоды, [icons] clear = "☀" и т. д.
     pub icons: Option<std::collections::BTreeMap<String, String>>,
@@ -212,6 +241,10 @@ pub struct ModuleCfg {
 }
 
 pub fn dir() -> PathBuf {
+    // Отдельная папка настроек — для проверки, не трогая рабочие: TOPBAR_CONFIG_DIR=<папка>.
+    if let Some(d) = std::env::var_os("TOPBAR_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join("topbar")
 }
@@ -220,7 +253,8 @@ pub fn dir() -> PathBuf {
 pub fn ensure_defaults() {
     let d = dir();
     let _ = fs::create_dir_all(d.join("modules"));
-    for (rel, text) in DEFAULTS {
+    // Создаются только недостающие файлы, на языке интерфейса; уже существующие не трогаются.
+    for (rel, text) in if crate::i18n::ru() { DEFAULTS } else { DEFAULTS_EN } {
         let p = d.join(rel);
         if !p.exists() {
             let _ = fs::write(&p, text);
@@ -231,7 +265,68 @@ pub fn ensure_defaults() {
 pub fn load_bar() -> Result<Bar, String> {
     let p = dir().join("config.toml");
     let text = fs::read_to_string(&p).map_err(|e| format!("config.toml: {e}"))?;
-    toml::from_str(&text).map_err(|e| format!("config.toml: {}", first_line(&e.to_string())))
+    toml::from_str(&text).map_err(|e| toml_error("config.toml", &text, &e))
+}
+
+/// Последний config.toml, который прочитался без ошибок: им панель живёт, пока файл не TOML вовсе.
+static LAST_GOOD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Настройки панели для запуска: с ошибкой в config.toml панель не пустеет. Ключи, которые читаются,
+/// остаются, сломанные — по умолчанию; файл не разбирается как TOML — последний удачный или встроенный.
+/// Вторым — текст ошибки для панели.
+pub fn load_bar_lenient() -> (Bar, Option<String>) {
+    let p = dir().join("config.toml");
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) => return (fallback_bar(), Some(format!("config.toml: {e}"))),
+    };
+    match toml::from_str::<Bar>(&text) {
+        Ok(b) => {
+            *LAST_GOOD.lock().unwrap() = Some(text);
+            (b, None)
+        }
+        Err(e) => (salvage_bar(&text).unwrap_or_else(fallback_bar), Some(toml_error("config.toml", &text, &e))),
+    }
+}
+
+fn fallback_bar() -> Bar {
+    let last = LAST_GOOD.lock().unwrap().clone();
+    last.and_then(|t| toml::from_str(&t).ok())
+        .or_else(|| toml::from_str(defaults_for("config.toml")).ok())
+        .unwrap_or_default()
+}
+
+fn defaults_for(rel: &str) -> &'static str {
+    let list = if crate::i18n::ru() { DEFAULTS } else { DEFAULTS_EN };
+    list.iter().find(|(r, _)| *r == rel).map_or("", |(_, t)| t)
+}
+
+/// Собрать Bar из ключей, которые читаются по отдельности; в разделах ([zones], [hot_corners], [monitors]) —
+/// по ключу раздела. None — текст не TOML.
+fn salvage_bar(text: &str) -> Option<Bar> {
+    let table: toml::Table = text.parse().ok()?;
+    let fits = |t: &toml::Table| toml::Value::Table(t.clone()).try_into::<Bar>().is_ok();
+    let mut good = toml::Table::new();
+    for (k, v) in table {
+        let mut with = good.clone();
+        with.insert(k.clone(), v.clone());
+        if fits(&with) {
+            good = with;
+        } else if let toml::Value::Table(sub) = v {
+            let mut part = toml::Table::new();
+            for (sk, sv) in sub {
+                let mut p2 = part.clone();
+                p2.insert(sk, sv);
+                let mut with = good.clone();
+                with.insert(k.clone(), toml::Value::Table(p2.clone()));
+                if fits(&with) {
+                    part = p2;
+                }
+            }
+            good.insert(k, toml::Value::Table(part));
+        }
+    }
+    toml::Value::Table(good).try_into().ok()
 }
 
 /// Убрать модуль из зоны: переписать в config.toml одну строку `left|center|right = [...]` секции [zones].
@@ -305,7 +400,7 @@ fn edit_zone(text: &str, zone: &str, f: impl FnOnce(&mut Vec<String>)) -> Result
         let key = t.split(|c: char| c == '=' || c.is_whitespace()).next().unwrap_or("");
         if in_zones && !done && key == zone && t.contains('=') {
             let (Some(a), Some(b)) = (line.find('['), line.rfind(']')) else {
-                return Err(format!("config.toml: строка {zone} не в одну строку — поправь вручную"));
+                return Err(trf!("config.toml: строка {zone} не в одну строку — поправь вручную", "config.toml: the {zone} line spans several lines, fix it by hand"));
             };
             let mut items: Vec<String> = line[a + 1..b]
                 .split(',')
@@ -323,7 +418,7 @@ fn edit_zone(text: &str, zone: &str, f: impl FnOnce(&mut Vec<String>)) -> Result
         }
     }
     if !done {
-        return Err(format!("config.toml: в [zones] нет строки {zone}"));
+        return Err(trf!("config.toml: в [zones] нет строки {zone}", "config.toml: no {zone} line in [zones]"));
     }
     Ok(out.concat())
 }
@@ -331,6 +426,42 @@ fn edit_zone(text: &str, zone: &str, f: impl FnOnce(&mut Vec<String>)) -> Result
 #[cfg(test)]
 mod tests {
     use super::zone_without;
+
+    #[test]
+    fn top_keys_replace_uncomment_insert() {
+        let t = "type = \"weather\"\r\n# latitude = 55.75\r\nformat = \"{temp}\"  # формат\r\ncity = \"Москва\" # город\r\n\r\n[icons]\r\nclear = \"sun\"\r\n";
+        let r = super::with_top_keys(t, &[("latitude", "40.18".into()), ("city", "\"Ереван\"".into()), ("units", "\"celsius\"".into())]);
+        assert!(r.contains("\r\nlatitude = 40.18\r\n"), "{r}");
+        assert!(r.contains("\r\ncity = \"Ереван\"  # город\r\n"), "{r}");
+        assert!(r.contains("units = \"celsius\"\r\n\r\n[icons]"), "{r}");
+        assert!(r.contains("format = \"{temp}\"  # формат"));
+        assert!(r.ends_with("[icons]\r\nclear = \"sun\"\r\n"));
+        let m: super::ModuleCfg = toml::from_str(&r).unwrap();
+        assert_eq!(m.latitude, Some(40.18));
+        assert_eq!(m.city.as_deref(), Some("Ереван"));
+    }
+
+    /// Английские шаблоны: те же файлы, без кириллицы, читаются так же, как русские.
+    #[test]
+    fn english_defaults_match_russian() {
+        use super::{Bar, ModuleCfg, DEFAULTS, DEFAULTS_EN};
+        assert_eq!(DEFAULTS.len(), DEFAULTS_EN.len());
+        for ((ru_name, ru), (en_name, en)) in DEFAULTS.iter().zip(DEFAULTS_EN) {
+            assert_eq!(ru_name, en_name);
+            assert!(!en.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)), "кириллица в en/{en_name}");
+            if *ru_name == "config.toml" {
+                let (r, e): (Bar, Bar) = (toml::from_str(ru).unwrap(), toml::from_str(en).unwrap());
+                assert_eq!((r.zones.left, r.zones.center, r.zones.right), (e.zones.left, e.zones.center, e.zones.right));
+            } else {
+                let r: ModuleCfg = toml::from_str(ru).unwrap_or_else(|e| panic!("{ru_name}: {e}"));
+                let e: ModuleCfg = toml::from_str(en).unwrap_or_else(|e| panic!("en/{en_name}: {e}"));
+                assert_eq!(r.kind, e.kind, "{en_name}");
+                assert_eq!(r.interval, e.interval, "{en_name}");
+                assert_eq!(r.on_click, e.on_click, "{en_name}");
+                assert_eq!(r.icon, e.icon, "{en_name}");
+            }
+        }
+    }
 
     const CFG: &str = "# right = [\"x\"] в комментарии\r\npadding = 12\r\n\r\n[zones]\r\nleft = [\"desktops\", \"weather\"]\r\ncenter = [\"clock\"]\r\nright = [\"mega\", \"bluetooth\", \"cpu\"]  # хвост\r\n\r\n[hot_corners]\r\ntop_left = \"task_view\"\r\n";
 
@@ -396,12 +527,109 @@ mod tests {
     fn missing_zone_line_is_error() {
         assert!(zone_without("[zones]\nleft = []\n", "right", "x").is_err());
     }
+
+    #[test]
+    fn broken_key_does_not_empty_the_bar() {
+        use super::{salvage_bar, Bar};
+        let zones = "[zones]\nleft = [\"desktops\"]\ncenter = [\"clock\"]\nright = [\"cpu\", \"battery\"]\n";
+        // Лишний ключ, неверное значение сверху, неверное значение и лишний ключ в разделах.
+        for broken in [
+            format!("wrong_key = 1\nspacing = 30\n{zones}"),
+            format!("height = \"big\"\nspacing = 30\n{zones}"),
+            format!("spacing = 30\n{zones}typo = [\"ram\"]\n"),
+            format!("spacing = 30\n{zones}\n[hot_corners]\ndelay = \"slow\"\ntop_left = \"\"\n"),
+        ] {
+            assert!(toml::from_str::<Bar>(&broken).is_err(), "{broken}");
+            let b = salvage_bar(&broken).expect(&broken);
+            assert_eq!(b.zones.left, ["desktops"], "{broken}");
+            assert_eq!(b.zones.right, ["cpu", "battery"], "{broken}");
+            assert_eq!(b.spacing, 30, "{broken}");
+        }
+        let b = salvage_bar(&format!("{zones}\n[hot_corners]\ndelay = \"slow\"\ntop_left = \"\"\n")).unwrap();
+        assert_eq!((b.hot_corners.delay, b.hot_corners.top_left.as_str()), (200, ""), "сломанный delay — по умолчанию, top_left — из файла");
+        // Не TOML вовсе — None: панель берёт последний удачный файл или встроенный.
+        assert!(salvage_bar("left = [\"cpu\"\n[zones").is_none());
+    }
+
+    #[test]
+    fn toml_error_is_short_with_line_and_key() {
+        use super::{toml_error, Bar, ModuleCfg};
+        let ru = crate::i18n::ru();
+        let text = "spacing = 10\nwrong_key = 1\n";
+        let e = toml::from_str::<Bar>(text).err().unwrap();
+        let m = toml_error("config.toml", text, &e);
+        assert_eq!(m, if ru { "config.toml, строка 2: неизвестный ключ «wrong_key»" } else { "config.toml, line 2: unknown key \"wrong_key\"" });
+        let text = "type = \"cpu\"\ninterval = \"abc\"\n";
+        let e = toml::from_str::<ModuleCfg>(text).err().unwrap();
+        let m = toml_error("modules\\cpu.toml", text, &e);
+        assert_eq!(m, if ru { "modules\\cpu.toml, строка 2: неверное значение «interval»" } else { "modules\\cpu.toml, line 2: invalid value of \"interval\"" });
+        let text = "padding = \n";
+        let e = toml::from_str::<Bar>(text).err().unwrap();
+        let m = toml_error("config.toml", text, &e);
+        assert!(m.starts_with(if ru { "config.toml, строка 1: " } else { "config.toml, line 1: " }), "{m}");
+        assert!(!m.contains("TOML parse error") && m.chars().count() < 80, "{m}");
+    }
+}
+
+/// Записать ключи верхнего уровня (до первой секции) в modules\<name>.toml. Существующая строка ключа
+/// заменяется, закомментированная («# key = …») раскрывается, отсутствующий ключ встаёт перед первой
+/// секцией. Хвостовой комментарий строки сохраняется. value — уже в виде TOML (строка — в кавычках).
+pub fn set_module_keys(name: &str, keys: &[(&str, String)]) -> Result<(), String> {
+    let p = dir().join("modules").join(format!("{name}.toml"));
+    let text = fs::read_to_string(&p).map_err(|e| format!("modules\\{name}.toml: {e}"))?;
+    fs::write(&p, with_top_keys(&text, keys)).map_err(|e| format!("modules\\{name}.toml: {e}"))
+}
+
+fn with_top_keys(text: &str, keys: &[(&str, String)]) -> String {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    let mut section = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+    let key_of = |l: &str, commented: bool| -> Option<String> {
+        let t = l.trim_start();
+        let t = if commented { t.strip_prefix('#')?.trim_start() } else { t };
+        if t.starts_with('#') || !t.contains('=') {
+            return None;
+        }
+        Some(t.split(|c: char| c == '=' || c.is_whitespace()).next()?.to_string())
+    };
+    // Новые ключи — после последней непустой строки перед секцией, пустая строка перед секцией остаётся.
+    let mut insert_at = section;
+    while insert_at > 0 && lines[insert_at - 1].trim().is_empty() {
+        insert_at -= 1;
+    }
+    for (key, value) in keys {
+        let found = (0..section.max(insert_at))
+            .find(|&i| key_of(&lines[i], false).as_deref() == Some(*key))
+            .or_else(|| (0..section.max(insert_at)).find(|&i| key_of(&lines[i], true).as_deref() == Some(*key)));
+        match found {
+            Some(i) => {
+                let line = &lines[i];
+                let t = line.trim_start().trim_start_matches('#').trim_start();
+                // Хвостовой комментарий: «#» после значения (у строкового значения — после закрывающей кавычки).
+                let after = t.split_once('=').map(|x| x.1).unwrap_or("");
+                let val_end = if after.trim_start().starts_with('"') {
+                    let a = after.trim_start();
+                    a[1..].find('"').map(|j| after.len() - a.len() + j + 2).unwrap_or(after.len())
+                } else {
+                    after.find('#').unwrap_or(after.len())
+                };
+                let comment = after[val_end.min(after.len())..].find('#').map(|j| format!("  {}", after[val_end + j..].trim_end())).unwrap_or_default();
+                lines[i] = format!("{key} = {value}{comment}{eol}");
+            }
+            None => {
+                lines.insert(insert_at, format!("{key} = {value}{eol}"));
+                insert_at += 1;
+                section += 1;
+            }
+        }
+    }
+    lines.concat()
 }
 
 pub fn load_module(name: &str) -> Result<ModuleCfg, String> {
     let p = dir().join("modules").join(format!("{name}.toml"));
-    let text = fs::read_to_string(&p).map_err(|_| format!("modules\\{name}.toml не найден"))?;
-    toml::from_str(&text).map_err(|e| format!("modules\\{name}.toml: {}", first_line(&e.to_string())))
+    let text = fs::read_to_string(&p).map_err(|_| trf!("modules\\{name}.toml не найден", "modules\\{name}.toml not found"))?;
+    toml::from_str(&text).map_err(|e| toml_error(&format!("modules\\{name}.toml"), &text, &e))
 }
 
 /// Отпечаток всех .toml в папке конфига: имя, размер, время изменения.
@@ -424,24 +652,36 @@ pub fn fingerprint() -> u64 {
     h.finish()
 }
 
-fn first_line(s: &str) -> String {
-    // toml печатает ошибку с фрагментом файла; на панель идёт суть.
-    let mut lines = s.lines().filter(|l| !l.trim().is_empty());
-    let head = lines.next().unwrap_or("").trim().to_string();
-    let detail = s.lines().rev().find(|l| !l.trim().is_empty() && !l.contains('|')).map(|l| l.trim().to_string());
-    match detail {
-        Some(d) if d != head => format!("{head} {d}"),
-        _ => head,
-    }
+/// Ошибка разбора для панели: файл, строка и суть — коротко и на языке интерфейса (текст библиотеки toml
+/// английский и с перечнем всех ключей, на панель он не помещается).
+fn toml_error(file: &str, text: &str, e: &toml::de::Error) -> String {
+    let start = e.span().map_or(0, |r| r.start.min(text.len()));
+    let line_no = text[..start].matches('\n').count() + 1;
+    let line = text.lines().nth(line_no - 1).unwrap_or("");
+    let key = line.split('=').next().unwrap_or("").trim().trim_matches(['[', ']']).trim();
+    let msg = e.message();
+    let quoted = |m: &str| m.split('`').nth(1).unwrap_or(key).to_string();
+    let what = if msg.starts_with("unknown field") {
+        trf!("неизвестный ключ «{}»", "unknown key \"{}\"", quoted(msg))
+    } else if msg.starts_with("invalid type") || msg.starts_with("invalid value") || msg.contains("out of range") {
+        trf!("неверное значение «{key}»", "invalid value of \"{key}\"")
+    } else if msg.starts_with("missing field") {
+        trf!("нет ключа «{}»", "missing key \"{}\"", quoted(msg))
+    } else if msg.starts_with("duplicate key") {
+        trf!("ключ «{key}» записан дважды", "key \"{key}\" is set twice")
+    } else {
+        tr!("файл не разбирается как TOML", "the file is not valid TOML").to_string()
+    };
+    trf!("{file}, строка {line_no}: {what}", "{file}, line {line_no}: {what}")
 }
 
 /// "#RRGGBB" -> COLORREF (0x00BBGGRR).
 pub fn parse_color(s: &str) -> Result<u32, String> {
     let h = s.strip_prefix('#').unwrap_or(s);
     if h.len() != 6 {
-        return Err(format!("цвет «{s}»: нужен вид #RRGGBB"));
+        return Err(trf!("цвет «{s}»: нужен вид #RRGGBB", "color \"{s}\": use the #RRGGBB form"));
     }
-    let v = u32::from_str_radix(h, 16).map_err(|_| format!("цвет «{s}»: нужен вид #RRGGBB"))?;
+    let v = u32::from_str_radix(h, 16).map_err(|_| trf!("цвет «{s}»: нужен вид #RRGGBB", "color \"{s}\": use the #RRGGBB form"))?;
     let (r, g, b) = (v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF);
     Ok(r | g << 8 | b << 16)
 }

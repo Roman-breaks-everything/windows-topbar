@@ -1,0 +1,19 @@
+type = "privacy"
+# Who is using the microphone, camera or location right now, from the Windows log,
+# the same one that makes the microphone icon appear in the tray.
+# The icon is visible only while a device is in use; if nothing is in use, the module is empty.
+# Click: the latest apps for each device.
+recent = 5        # how many recent apps to show in the menu
+interval = 10000  # ms; fallback polling, the module usually updates on a registry notification
+# Windows does not log system sound recording, so there is no icon for it.
+
+# Icons (names from lucide.dev/icons) and colors. A commented-out line means the default.
+[icons]
+# microphone = "mic"
+# camera = "webcam"
+# location = "map-pin"
+
+[colors]
+microphone = "#FF9500"  # orange
+camera = "#34C759"      # green
+location = "#0A84FF"    # blue
