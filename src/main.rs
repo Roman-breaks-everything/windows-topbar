@@ -41,12 +41,19 @@ use modules::{Content, Module};
 use theme::Taskbar;
 
 const WM_APPBAR: u32 = WM_APP + 1;
+/// Поток theme::watch: в реестре сменились тема или акцент.
+const WM_THEME_CHANGED: u32 = WM_APP + 2;
 const ERROR_COLOR: u32 = 0x0060_60FF; // #FF6060
 /// Перечитать конфиг и тему: ставится по уведомлению, срабатывает один раз (пауза — пока редактор допишет файл).
 const RELOAD_TIMER: usize = 0xFFFF;
 const RELOAD_DELAY_MS: u32 = 300;
 /// После WM_SETTINGCHANGE панель задач может поменять размер не сразу.
 const SETTINGS_DELAY_MS: u32 = 1000;
+/// Перечитать тему после уведомлений Windows. Отдельно от RELOAD_TIMER: тот перезапускается
+/// на каждое уведомление о файле, а этот отсчитывается от первого уведомления в пачке.
+const SETTINGS_TIMER: usize = 0xFFFA;
+/// После изменения ключа темы: «Параметры» пишут несколько значений подряд, ждём, пока допишут.
+const THEME_DELAY_MS: u32 = 300;
 const FLASH_TIMER: usize = 0xFFFE;
 const FLASH_MS: u32 = 5000;
 /// Непрозрачность фона, когда в Windows включены эффекты прозрачности: с обычным размытием —
@@ -102,6 +109,13 @@ struct App {
     slots: Vec<i32>,
 }
 
+impl App {
+    /// Толщина панели задач та же: высота панели и раскладка не меняются, хватает перекраски.
+    fn thickness_same(&self, tb: &Taskbar) -> bool {
+        self.taskbar.thickness == tb.thickness
+    }
+}
+
 /// Как окно панели раскладывает модули.
 #[derive(Clone, Copy, PartialEq)]
 enum Layout {
@@ -126,6 +140,8 @@ struct BarWin {
 thread_local! {
     /// Окно на основном мониторе: на нём таймеры модулей, его закрытие закрывает панель.
     static MAIN: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Таймер SETTINGS_TIMER уже взведён и ещё не сработал.
+    static SETTINGS_PENDING: Cell<bool> = const { Cell::new(false) };
     /// Все окна панели, основное первым.
     static BARS: RefCell<Vec<BarWin>> = const { RefCell::new(Vec::new()) };
     /// Номер сообщения «TaskbarCreated»: его рассылает перезапущенный Проводник.
@@ -482,7 +498,27 @@ fn load_app() -> App {
         Bar::default()
     });
     let taskbar = theme::taskbar();
+    let look = make_look(&bar, &taskbar, &mut errors);
 
+    let mut modules = Vec::new();
+    let mut zones: [Vec<usize>; 3] = Default::default();
+    let lists = [&bar.zones.left, &bar.zones.center, &bar.zones.right];
+    for (z, names) in lists.into_iter().enumerate() {
+        for name in names {
+            match config::load_module(name).and_then(|cfg| Module::new(name, cfg)) {
+                Ok(m) => {
+                    zones[z].push(modules.len());
+                    modules.push(m);
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+    }
+    App { bar, taskbar, look, modules, zones, errors, flash: None, hits: Vec::new(), slots: Vec::new() }
+}
+
+/// Оформление панели: конфиг поверх вида панели задач.
+fn make_look(bar: &Bar, taskbar: &Taskbar, errors: &mut Vec<String>) -> Look {
     let mut color = |field: &str, v: &Option<String>, fallback: u32| match v {
         Some(s) => parse_color(s).unwrap_or_else(|e| {
             errors.push(format!("{field}: {e}"));
@@ -501,7 +537,7 @@ fn load_app() -> App {
         (true, false) => bar.opacity.unwrap_or(TASKBAR_OPACITY),
     };
     let (sys_face, sys_pt) = theme::system_font();
-    let look = Look {
+    Look {
         font: bar.font.clone().unwrap_or(sys_face),
         font_pt: bar.font_size.unwrap_or(sys_pt),
         icon_epx: bar.icon_size.unwrap_or(16.0).clamp(8.0, 64.0),
@@ -513,23 +549,7 @@ fn load_app() -> App {
         blur: bar.blur.unwrap_or(taskbar.transparent),
         acrylic,
         backdrop: bar.backdrop.clone().unwrap_or_default(),
-    };
-
-    let mut modules = Vec::new();
-    let mut zones: [Vec<usize>; 3] = Default::default();
-    let lists = [&bar.zones.left, &bar.zones.center, &bar.zones.right];
-    for (z, names) in lists.into_iter().enumerate() {
-        for name in names {
-            match config::load_module(name).and_then(|cfg| Module::new(name, cfg)) {
-                Ok(m) => {
-                    zones[z].push(modules.len());
-                    modules.push(m);
-                }
-                Err(e) => errors.push(e),
-            }
-        }
     }
-    App { bar, taskbar, look, modules, zones, errors, flash: None, hits: Vec::new(), slots: Vec::new() }
 }
 
 // ---------- Окно, AppBar, фон ----------
@@ -744,6 +764,25 @@ unsafe fn reload_if_changed(_from: HWND) {
     let fp = config::fingerprint();
     let tb = theme::taskbar();
     if fp == CONFIG_FP.get() && with_app(|a| a.taskbar == tb) == Some(true) {
+        return;
+    }
+    // Конфиг тот же, сменилась только тема (цвет, светлая/тёмная, акцент, прозрачность): пересчитать
+    // оформление и перерисовать. Полная перезагрузка заново создаёт все модули — это секунды,
+    // и панель заметно отставала от панели задач.
+    if fp == CONFIG_FP.get() && with_app(|a| a.thickness_same(&tb)) == Some(true) {
+        with_app(|a| {
+            let mut errors = Vec::new();
+            a.look = make_look(&a.bar, &tb, &mut errors);
+            a.taskbar = tb;
+        });
+        // Без sync_bars: она ставит окна на место через SHAppBarMessage — синхронный запрос к Explorer,
+        // а он во время смены темы сам занят перекраской и отвечает с задержкой в секунды.
+        unsafe {
+            for w in all_bars() {
+                apply_backdrop(w.hwnd);
+            }
+            invalidate_all();
+        }
         return;
     }
     CONFIG_FP.set(fp);
@@ -1798,9 +1837,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             // Сменились тема, акцент, размер панели задач и т. п. Сообщение приходит каждому окну —
-            // перечитывает основное.
+            // перечитывает основное. «Параметры» шлют такие уведомления пачкой по нескольку секунд:
+            // если перезапускать ожидание на каждое, панель перекрашивается только когда пачка кончится
+            // (замер — 5–6 с). Поэтому ждём SETTINGS_DELAY_MS от первого уведомления; что придёт после
+            // перечитывания, взведёт таймер снова.
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
-                SetTimer(MAIN.get(), RELOAD_TIMER, SETTINGS_DELAY_MS, None);
+                if !SETTINGS_PENDING.replace(true) {
+                    SetTimer(MAIN.get(), SETTINGS_TIMER, SETTINGS_DELAY_MS, None);
+                }
+                0
+            }
+            // Сменились значения темы или акцента в реестре — перечитать через THEME_DELAY_MS
+            // после последнего изменения (запись идёт короткой серией).
+            WM_THEME_CHANGED => {
+                SETTINGS_PENDING.set(true);
+                SetTimer(MAIN.get(), SETTINGS_TIMER, THEME_DELAY_MS, None);
+                0
+            }
+            WM_TIMER if wp == SETTINGS_TIMER => {
+                KillTimer(hwnd, SETTINGS_TIMER);
+                SETTINGS_PENDING.set(false);
+                reload_if_changed(hwnd);
                 0
             }
             WM_TIMER if wp == CALENDAR_TIMER => {
@@ -1930,6 +1987,7 @@ fn main() {
             return;
         }
         MAIN.set(hwnd);
+        theme::watch(hwnd as isize, WM_THEME_CHANGED);
         // Основное окно сначала встаёт на основной монитор, потом sync_bars добавляет остальные.
         let primary = monitors().into_iter().find(|m| m.1).map(|m| m.0).unwrap_or(RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: 0 });
         BARS.with_borrow_mut(|b| b.push(BarWin { hwnd, mon: primary, layout: Layout::Full }));

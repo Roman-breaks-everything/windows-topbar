@@ -82,6 +82,45 @@ pub struct Taskbar {
     pub accent: Option<u32>,
 }
 
+/// Следить за ключами темы и акцента: изменилось любое значение — PostMessage(hwnd, msg).
+/// «Параметры» иногда дописывают реестр уже после последнего WM_SETTINGCHANGE, и по одним этим
+/// уведомлениям панель оставалась со старым цветом до следующего случайного уведомления.
+pub fn watch(hwnd: isize, msg: u32) {
+    std::thread::spawn(move || unsafe {
+        use windows_sys::Win32::System::Registry::{RegNotifyChangeKeyValue, RegOpenKeyExW, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET};
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let mut keys = [null_mut(); 2];
+        for (k, path) in keys.iter_mut().zip([PERSONALIZE, ACCENT]) {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, wide(path).as_ptr(), 0, KEY_NOTIFY, k) != 0 {
+                return; // без слежения панель всё равно перечитает тему по WM_SETTINGCHANGE
+            }
+        }
+        let events = [CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()), CreateEventW(std::ptr::null(), 0, 0, std::ptr::null())];
+        if events.iter().any(|e| e.is_null()) {
+            return;
+        }
+        // Подписка разовая: после срабатывания ставится заново только на тот ключ, что сработал.
+        for i in 0..2 {
+            if RegNotifyChangeKeyValue(keys[i], 0, REG_NOTIFY_CHANGE_LAST_SET, events[i], 1) != 0 {
+                return;
+            }
+        }
+        loop {
+            let i = WaitForMultipleObjects(2, events.as_ptr(), 0, INFINITE) as usize; // WAIT_OBJECT_0 = 0
+            if i >= 2 {
+                return;
+            }
+            if PostMessageW(hwnd as _, msg, 0, 0) == 0 {
+                return; // окно закрыто
+            }
+            if RegNotifyChangeKeyValue(keys[i], 0, REG_NOTIFY_CHANGE_LAST_SET, events[i], 1) != 0 {
+                return;
+            }
+        }
+    });
+}
+
 pub fn taskbar() -> Taskbar {
     let thickness = unsafe {
         let h = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
