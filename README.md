@@ -2,6 +2,12 @@
 
 [Русская версия](README.ru.md)
 
+![The bar across the whole screen width](docs/screenshot-bar.png)
+
+![Modules on the right, close-up](docs/screenshot-modules.png)
+
+![The bar changes color together with the taskbar when the Windows theme and accent color change](docs/topbar-theme.gif)
+
 A lightweight status bar at the top of the screen, in the spirit of Linux panels such as Waybar
 and KDE Plasma: virtual desktops, weather, clock and system monitor in one line. Windows don't
 slide under it: the bar reserves its space the same way the standard taskbar does.
@@ -31,6 +37,21 @@ The menus and the comments in the config files are in Russian for now.
   screens, or an empty strip that only reserves the space.
 - **Looks like the taskbar:** transparency and blur, the Windows interface font,
   [Lucide](https://lucide.dev) icons.
+
+## Installation
+
+1. Download `topbar.exe` from the latest release:
+   [releases/latest](https://github.com/Roman-breaks-everything/windows-topbar/releases/latest).
+2. Put it into any folder, for example `%LOCALAPPDATA%\Programs\topbar`, and run it.
+   There is no installer and no administrator rights are needed.
+
+Requirements: Windows 10, 64-bit. The bar has not been tested on Windows 11.
+
+To start the bar with Windows, put a shortcut to `topbar.exe` into the Startup folder
+(`Win+R` → `shell:startup`).
+
+The file is not signed, so on first run Windows may show the warning "Windows protected your PC".
+Click "More info" → "Run anyway".
 
 ## Build
 
