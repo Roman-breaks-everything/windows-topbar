@@ -1,63 +1,70 @@
-# windows-topbar
+# windows-topbar: a top bar for Windows 10
 
-Верхняя панель для Windows 10 в духе панелей Linux (waybar, KDE): рабочие столы, погода,
-часы и датчики в одну строку сверху экрана. Окна не заезжают под неё — панель резервирует
-место, как штатная панель задач.
+[Русская версия](README.ru.md)
 
-Написана на Rust поверх Win32, без фреймворков: один exe около 2 МБ, около 9 МБ памяти,
-около 0,2 % одного ядра процессора.
+A lightweight status bar at the top of the screen, in the spirit of Linux panels such as Waybar
+and KDE Plasma: virtual desktops, weather, clock and system monitor in one line. Windows don't
+slide under it: the bar reserves its space the same way the standard taskbar does.
 
-## Что умеет
+Written in Rust on top of Win32, no frameworks: one exe of about 2 MB, about 9 MB of memory,
+about 0.2% of one CPU core.
 
-- **Рабочие столы** — точки: текущий стол — капсула, стол с окнами — залитая точка, пустой — кольцо.
-  Клик по точке — сразу на этот стол, клик по текущему — представление задач (как Win+Tab).
-- **Часы** — клик открывает календарь Windows прямо под часами.
-- **Погода** — с open-meteo.com, без ключа; значок по погоде. Клик — прогноз на Яндекс.Погоде.
-- **Датчики**: загрузка процессора, температура, память, файл подкачки (сколько занято; подкачка
-  выключена — модуль скрыт), загрузка встроенной и дискретной видеокарты
-  (дискретную, пока она спит, не будит), расход энергии в ваттах, заряд батареи и оставшееся время.
-- **Приватность** — значок, пока приложение пользуется микрофоном, камерой или геопозицией;
-  клик — какие приложения пользовались ими недавно.
-- **Bluetooth** — значок, пока подключено хоть одно устройство.
-- **MEGA** — ход синхронизации MEGAcmd (направление и процент); см. «Модуль MEGA» ниже.
-- **Горячие углы** — упереть курсор в угол экрана: представление задач или своя команда.
-- **Несколько мониторов** — только на основном, копия на каждом, одна панель на все экраны
-  или пустая полоса, которая только держит место.
-- **Оформление** как у панели задач: прозрачность и размытие, шрифт интерфейса Windows,
-  значки [Lucide](https://lucide.dev).
+The menus and the comments in the config files are in Russian for now.
 
-## Сборка
+## Features
 
-Нужен Rust с тулчейном `stable-x86_64-pc-windows-gnu` (через rustup).
+- **Virtual desktop indicator.** One dot per desktop: a capsule for the current one, a filled dot
+  for a desktop with windows, a ring for an empty one. Click a dot to switch to that desktop,
+  click the current one to open Task View (same as Win+Tab).
+- **Clock.** Click it to open the Windows calendar right below.
+- **Weather** from open-meteo.com, no API key, with an icon for the conditions. Click it to open
+  the forecast on Yandex Weather.
+- **System monitor:** CPU load, temperature, RAM, page file (how much is used; hidden when the page
+  file is off), integrated and discrete GPU load (a sleeping discrete GPU is not woken up), power
+  draw in watts, battery level and time left.
+- **Privacy indicator.** An icon while an app is using the microphone, camera or location. Click it
+  to see which apps used them recently.
+- **Bluetooth.** An icon while at least one device is connected.
+- **MEGA.** MEGAcmd sync progress (direction and percentage), see [MEGA module](#mega-module).
+- **Hot corners.** Push the pointer into a screen corner to open Task View or run your own command.
+- **Multiple monitors.** The bar on the main monitor only, a copy on each, one bar across all
+  screens, or an empty strip that only reserves the space.
+- **Looks like the taskbar:** transparency and blur, the Windows interface font,
+  [Lucide](https://lucide.dev) icons.
+
+## Build
+
+You need Rust with the `stable-x86_64-pc-windows-gnu` toolchain (via rustup).
 
 ```powershell
 .\build.ps1
 ```
 
-Готовый файл — `target\release\topbar.exe`. Для автозапуска положите ярлык на него в папку
-автозагрузки (`Win+R` → `shell:startup`).
+The result is `target\release\topbar.exe`. To start the bar with Windows, put a shortcut to it into
+the Startup folder (`Win+R` → `shell:startup`).
 
-## Настройка
+## Configuration
 
-При первом запуске панель создаёт конфиги в `%APPDATA%\topbar`:
+On first run the bar creates its config files in `%APPDATA%\topbar`:
 
-- `config.toml` — оформление, отступы, какие модули в какой зоне (`[zones]`: слева, в центре, справа),
-  горячие углы, режим мониторов;
-- `modules\<имя>.toml` — настройки модуля: формат текста, значок, интервал, действие по клику.
+- `config.toml`: appearance, spacing, which modules go into which zone (`[zones]`: left, center,
+  right), hot corners, monitor mode;
+- `modules\<name>.toml`: settings of one module, such as text format, icon, interval and click action.
 
-Все настройки описаны комментариями прямо в файлах. Сохранили файл — панель перестроилась сама.
+Every setting is explained in a comment in the file. Save a file and the bar rebuilds itself.
 
-Правый клик по пустому месту панели — меню: расстановка модулей мышью, отключение модулей,
-горячие углы, режим мониторов. Правый клик по модулю — его меню.
+Right-click an empty spot on the bar for the menu: arrange modules with the mouse, turn modules off,
+hot corners, monitor mode. Right-click a module for its own menu.
 
-Два модуля одного типа (например, две видеокарты) — два файла с разными именами и одинаковым `type`.
+For two modules of the same type, such as two GPUs, create two files with different names and the
+same `type`.
 
-## Модуль MEGA
+## MEGA module
 
-Показывает синхронизацию [MEGAcmd](https://mega.io/cmd), запущенного в WSL. Панель сама запускает
-в WSL маленький цикл, который раз в несколько секунд пишет состояние в файл, а панель только читает его.
+Shows the sync state of [MEGAcmd](https://mega.io/cmd) running in WSL. The bar starts a small loop in
+WSL that writes the state to a file every few seconds, and the bar only reads that file.
 
-Скрипты лежат в папке `wsl/`. Их нужно положить в WSL в `~/.local/bin` и сделать исполняемыми:
+The scripts are in the `wsl/` folder. Put them into `~/.local/bin` in WSL and make them executable:
 
 ```sh
 mkdir -p ~/.local/bin
@@ -65,16 +72,16 @@ cp wsl/topbar-mega-status.sh wsl/topbar-mega-info.sh ~/.local/bin/
 chmod +x ~/.local/bin/topbar-mega-status.sh ~/.local/bin/topbar-mega-info.sh
 ```
 
-- `topbar-mega-status.sh` — цикл, который пишет состояние для панели;
-- `topbar-mega-info.sh` — окно со списком синков и передач по клику на модуль.
+- `topbar-mega-status.sh`: the loop that writes the state for the bar;
+- `topbar-mega-info.sh`: a window with the list of syncs and transfers, opened by clicking the module.
 
-## Счётчик для отладки
+## Debug counter
 
-С переменной окружения `TOPBAR_STATS=1` панель раз в минуту пишет в `%LOCALAPPDATA%\topbar\stats.log`,
-сколько раз просыпалась, какие сообщения получала и сколько времени заняли опрос модулей и отрисовка.
-Без переменной ничего не считает.
+With the environment variable `TOPBAR_STATS=1` the bar writes to `%LOCALAPPDATA%\topbar\stats.log`
+once a minute: how many times it woke up, which messages it received, and how long polling the modules
+and drawing took. Without the variable it counts nothing.
 
-## Лицензия
+## License
 
-GPL-3.0-or-later, текст — в `LICENSE`. Шрифт значков Lucide — под лицензией ISC
+GPL-3.0-or-later, see [`LICENSE`](LICENSE). The Lucide icon font is under the ISC license
 (`assets/LUCIDE-LICENSE.txt`).
