@@ -1373,6 +1373,36 @@ unsafe fn paint(hwnd: HWND) {
                     }
                 }
             }
+            // Центральная зона не наезжает на крайние: сдвигается от той, что в неё упёрлась; места не хватает
+            // совсем — последний текст центра (обычно часы) обрезается многоточием.
+            let mut center_x = None;
+            if !zones[1].is_empty() {
+                let lo = if zones[0].is_empty() { ax_left + pad } else { ax_left + pad + zone_total(&zones[0]) + gap };
+                let hi = if zones[2].is_empty() { ax_right - pad } else { ax_right - pad - zone_total(&zones[2]) - gap };
+                let room = (hi - lo).max(0);
+                if zone_total(&zones[1]) > room {
+                    if let Some(Item::Text { text, .. }) = zones[1].last() {
+                        let mut t = text.clone();
+                        loop {
+                            let mut s = t.clone();
+                            s.push('…' as u16);
+                            if let Some(Item::Text { text, .. }) = zones[1].last_mut() {
+                                *text = s;
+                            }
+                            if t.len() <= 1 || zone_total(&zones[1]) <= room {
+                                break;
+                            }
+                            t.pop();
+                        }
+                    }
+                }
+                let total = zone_total(&zones[1]);
+                if total > room {
+                    zones[1].clear(); // не влезает даже многоточие — центр не рисуется, чем лежать поверх соседей
+                } else {
+                    center_x = Some((ax_center - total / 2).min(hi - total).max(lo));
+                }
+            }
             for (z, items) in zones.iter().enumerate() {
                 // Текстовые модули держат место по шаблону (цифры как «0», не меньше двух): «5 %» -> «15 %»
                 // не двигает соседей. Число вплотную к значку, запас — после модуля. Промежутки считаются
@@ -1389,7 +1419,7 @@ unsafe fn paint(hwnd: HWND) {
                 let total: i32 = widths.iter().sum::<i32>() + gap * (items.len().max(1) as i32 - 1);
                 let mut x = match z {
                     0 => ax_left + pad,
-                    1 => ax_center - total / 2,
+                    1 => center_x.unwrap_or(ax_center - total / 2),
                     _ => ax_right - pad - total,
                 };
                 for ((it, iw), nw) in items.iter().zip(&widths).zip(&natural) {
