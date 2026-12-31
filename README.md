@@ -10,9 +10,11 @@ See your virtual desktops, CPU load, temperature and battery without opening any
 
 **[Download topbar.exe](https://github.com/Roman-breaks-everything/windows-topbar/releases/latest)** · Windows 10, 64-bit, not tested on Windows 11 · free, open source · English and Russian
 
-![The bar across the whole screen width](docs/screenshot-bar.png)
+![windows-topbar at the top of a Windows 10 screen: virtual desktops, weather, clock, CPU, temperature, RAM, GPU and battery](docs/screenshot-bar.png)
 
-![Modules on the right, close-up](docs/screenshot-modules.png)
+![Close-up of the system monitor: MEGA sync, Bluetooth, CPU load, temperature, RAM, page file, two GPUs and battery](docs/screenshot-modules.png)
+
+Left to right: MEGA sync, Bluetooth, CPU load, temperature, RAM, page file, integrated GPU, discrete GPU, battery.
 
 In the spirit of Linux panels such as Waybar and KDE Plasma. Written in Rust on top of Win32, no
 frameworks: one exe of about 2 MB, about 9 MB of memory, about 0.2% of one CPU core.
